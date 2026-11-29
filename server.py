@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import ast
 from datetime import datetime, timedelta, timezone
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
@@ -30,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -289,11 +291,9 @@ def save_progress(prog: dict[str, Any]) -> None:
         PROGRESS_PATH.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(prog, indent=2, ensure_ascii=False) + "\n"
         tmp_path = PROGRESS_PATH.parent / f".{PROGRESS_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-        tmp_path.write_text(payload, encoding="utf-8")
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
         os.replace(tmp_path, PROGRESS_PATH)
 
 
@@ -801,34 +801,43 @@ def _run_python(func_name: str, code: str, test_cases: list[dict[str, Any]]) -> 
         "        buf = io.StringIO()\n"
         "        old_stdout = sys.stdout\n"
         "        args_copy = copy.deepcopy(tc['args'])\n"
-        "        trace_state = {'last_line': None, 'return_line': None, 'locals': {}, 'frames': []}\n"
+        "        trace_state = {'last_line': None, 'return_line': None, 'locals': {}, 'frames': [], 'overhead_s': 0.0}\n"
         "        def _tracer(frame, event, arg):\n"
         "            if frame.f_code.co_filename == '<user_code>':\n"
         "                ln = frame.f_lineno\n"
         "                prev_ln = trace_state['last_line']\n"
         "                trace_state['last_line'] = ln\n"
-        "                snap = {}\n"
-        "                structured = {}\n"
-        "                for k, v in frame.f_locals.items():\n"
-        "                    if not k.startswith('_') and not callable(v):\n"
-        "                        snap[k] = _safe_repr(v)\n"
-        "                        structured[k] = _json_val(v)\n"
-        "                trace_state['locals'] = snap\n"
         "                if event == 'return':\n"
         "                    trace_state['return_line'] = ln\n"
-        "                if event in ('line', 'return') and len(trace_state['frames']) < 80:\n"
-        "                    src_ln = USER_LINES[ln - 1].strip() if (1 <= ln <= len(USER_LINES)) else ''\n"
-        "                    pt_snap = _build_pt_snapshot(func_name_str, sig_params, args_copy, frame, event, arg)\n"
-        "                    trace_state['frames'].append({\n"
-        "                        'step': len(trace_state['frames']) + 1,\n"
-        "                        'line': ln,\n"
-        "                        'prevLine': prev_ln,\n"
-        "                        'source': src_ln,\n"
-        "                        'event': event,\n"
-        "                        'locals': structured,\n"
-        "                        'returnValue': _json_val(arg) if event == 'return' else None,\n"
-        "                        **pt_snap,\n"
-        "                    })\n"
+        "                need_snap = len(trace_state['frames']) < 80 or event in ('return', 'exception')\n"
+        "                need_frame = event in ('line', 'return') and len(trace_state['frames']) < 80\n"
+        "                if need_snap or need_frame:\n"
+        "                    _ts0 = time.perf_counter()\n"
+        "                    if need_snap:\n"
+        "                        trace_state['locals'] = {\n"
+        "                            k: _safe_repr(v)\n"
+        "                            for k, v in frame.f_locals.items()\n"
+        "                            if not k.startswith('_') and not callable(v)\n"
+        "                        }\n"
+        "                    if need_frame:\n"
+        "                        src_ln = USER_LINES[ln - 1].strip() if (1 <= ln <= len(USER_LINES)) else ''\n"
+        "                        structured = {\n"
+        "                            k: _json_val(v)\n"
+        "                            for k, v in frame.f_locals.items()\n"
+        "                            if not k.startswith('_') and not callable(v)\n"
+        "                        }\n"
+        "                        pt_snap = _build_pt_snapshot(func_name_str, sig_params, args_copy, frame, event, arg)\n"
+        "                        trace_state['frames'].append({\n"
+        "                            'step': len(trace_state['frames']) + 1,\n"
+        "                            'line': ln,\n"
+        "                            'prevLine': prev_ln,\n"
+        "                            'source': src_ln,\n"
+        "                            'event': event,\n"
+        "                            'locals': structured,\n"
+        "                            'returnValue': _json_val(arg) if event == 'return' else None,\n"
+        "                            **pt_snap,\n"
+        "                        })\n"
+        "                    trace_state['overhead_s'] += time.perf_counter() - _ts0\n"
         "            return _tracer\n"
         "        t0 = time.perf_counter()\n"
         "        try:\n"
@@ -839,7 +848,7 @@ def _run_python(func_name: str, code: str, test_cases: list[dict[str, Any]]) -> 
         "            finally:\n"
         "                sys.settrace(None)\n"
         "                sys.stdout = old_stdout\n"
-        "            dt_ms = round((time.perf_counter() - t0) * 1000, 2)\n"
+        "            dt_ms = round(max(0.0, (time.perf_counter() - t0) - trace_state['overhead_s']) * 1000, 2)\n"
         "            exp = tc['expected']\n"
         "            if isinstance(exp, list) and exp and isinstance(exp[0], float):\n"
         "                ok = isinstance(actual, list) and len(actual) == len(exp) and all(abs(a - b) < 1e-5 for a, b in zip(actual, exp))\n"
@@ -871,7 +880,7 @@ def _run_python(func_name: str, code: str, test_cases: list[dict[str, Any]]) -> 
         "        except Exception as exc:\n"
         "            sys.settrace(None)\n"
         "            sys.stdout = old_stdout\n"
-        "            dt_ms = round((time.perf_counter() - t0) * 1000, 2)\n"
+        "            dt_ms = round(max(0.0, (time.perf_counter() - t0) - trace_state['overhead_s']) * 1000, 2)\n"
         "            tb = traceback.extract_tb(exc.__traceback__)\n"
         "            u_frames = [f for f in tb if f.filename == '<user_code>']\n"
         "            _raw_ln = getattr(exc, 'lineno', None)\n"
@@ -1156,35 +1165,41 @@ def _run_go(func_name: str, code: str, test_cases: list[dict[str, Any]]) -> dict
     )
     with tempfile.TemporaryDirectory(prefix="algo_go_") as tmpd:
         go_file = Path(tmpd) / "main.go"
+        bin_file = Path(tmpd) / "main_bin"
         go_file.write_text(go_src, encoding="utf-8")
-        res = _exec_subprocess([GO_BIN, "run", str(go_file)], timeout=12.0)
-        if not res.get("ok") and res.get("error"):
-            m = re.search(r"main\.go:(\d+):", res["error"])
+        compile_res = _exec_subprocess([GO_BIN, "build", "-o", str(bin_file), str(go_file)], timeout=30.0, parse_marker=False)
+        if not compile_res.get("ok"):
+            err_txt = str(compile_res.get("error") or "")
+            m = re.search(r"main\.go:(\d+):", err_txt)
             if m:
                 gen_ln = int(m.group(1))
                 body_idx = gen_ln - header_line_count
                 orig_ln = user_line_map.get(body_idx, max(1, min(len(user_lines), body_idx)))
-                res["errorLine"] = orig_ln
-                res["errorSourceLine"] = user_lines[orig_ln - 1].strip() if 1 <= orig_ln <= len(user_lines) else ""
-                res["error"] = f"Compiler Error on Line {orig_ln}: " + res["error"].split(f"main.go:{gen_ln}:")[-1].strip()
-        return res
+                compile_res["errorLine"] = orig_ln
+                compile_res["errorSourceLine"] = user_lines[orig_ln - 1].strip() if 1 <= orig_ln <= len(user_lines) else ""
+                compile_res["error"] = f"Compiler Error on Line {orig_ln}: " + err_txt.split(f"main.go:{gen_ln}:")[-1].strip()
+            return compile_res
+        return _exec_subprocess([str(bin_file)], timeout=4.5)
 
 
-def _exec_subprocess(cmd: list[str], timeout: float) -> dict[str, Any]:
-    go_base = Path(tempfile.gettempdir()) / f"algo-studio-go-{os.getuid()}"
-    go_cache = go_base / "build-cache"
-    go_path = go_base / "gopath"
-    try:
-        go_cache.mkdir(parents=True, exist_ok=True)
-        go_path.mkdir(parents=True, exist_ok=True)
-        os.chmod(go_base, 0o700)
-    except OSError:
-        pass
-    env = cl.safe_subprocess_env({
-        "GOCACHE": str(go_cache),
-        "GOPATH": str(go_path),
-        "GO111MODULE": "off",
-    })
+def _exec_subprocess(cmd: list[str], timeout: float, parse_marker: bool = True) -> dict[str, Any]:
+    extra_env: dict[str, str] = {}
+    if cmd and cmd[0] == GO_BIN:
+        go_base = Path(tempfile.gettempdir()) / f"algo-studio-go-{os.getuid()}"
+        go_cache = go_base / "build-cache"
+        go_path = go_base / "gopath"
+        try:
+            go_cache.mkdir(parents=True, exist_ok=True)
+            go_path.mkdir(parents=True, exist_ok=True)
+            os.chmod(go_base, 0o700)
+        except OSError:
+            pass
+        extra_env = {
+            "GOCACHE": str(go_cache),
+            "GOPATH": str(go_path),
+            "GO111MODULE": "off",
+        }
+    env = cl.safe_subprocess_env(extra_env or None)
     try:
         proc = subprocess.run(
             cmd,
@@ -1204,6 +1219,11 @@ def _exec_subprocess(cmd: list[str], timeout: float) -> dict[str, Any]:
 
     stdout = proc.stdout or ""
     stderr = proc.stderr or ""
+    if not parse_marker:
+        if proc.returncode == 0:
+            return {"ok": True, "stdout": stdout.strip(), "stderr": stderr.strip()}
+        err_msg = (stderr.strip() or stdout.strip() or f"Process exited with code {proc.returncode}")
+        return {"ok": False, "error": err_msg, "stdout": stdout.strip(), "stderr": stderr.strip()}
     marker = "__ALGO_RESULT__"
     if marker in stdout:
         user_stdout, payload_raw = stdout.split(marker, 1)
@@ -4005,13 +4025,79 @@ class AlgoStudioHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    @staticmethod
+    def _extract_host_only(raw_host: str) -> str:
+        raw = (raw_host or "").split(",", 1)[0].strip()
+        if not raw:
+            return ""
+        if raw.startswith("["):
+            return raw[1:].split("]", 1)[0].lower()
+        return raw.split(":", 1)[0].lower()
+
+    def _has_valid_api_token(self, expected_tok: str) -> bool:
+        if not expected_tok:
+            return False
+        expected_bytes = expected_tok.encode("utf-8")
+        hdr_tok = self.headers.get("X-Algo-Studio-Token")
+        if hdr_tok and hmac.compare_digest(str(hdr_tok).encode("utf-8"), expected_bytes):
+            return True
+        query_tokens = parse_qs(urlparse(self.path).query).get("token", [])
+        return any(
+            hmac.compare_digest(str(tok).encode("utf-8"), expected_bytes)
+            for tok in query_tokens
+        )
+
+    def _check_local_origin_and_host(self, require_api_token: bool = False) -> bool:
+        allowed_hosts = {"127.0.0.1", "localhost", "::1"}
+        custom_host = (os.environ.get("HOST") or "").strip().lower()
+        if custom_host and custom_host != "0.0.0.0":
+            allowed_hosts.add(custom_host)
+
+        expected_tok = (os.environ.get("ALGO_STUDIO_API_TOKEN") or "").strip()
+        has_valid_token = self._has_valid_api_token(expected_tok)
+
+        host_only = self._extract_host_only(self.headers.get("Host") or "")
+        xf_host_only = self._extract_host_only(self.headers.get("X-Forwarded-Host") or "")
+        if host_only and not has_valid_token and host_only not in allowed_hosts:
+            self._send_json({"ok": False, "error": "Forbidden host"}, status=403)
+            return False
+
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            try:
+                parsed_orig = urlparse(origin)
+                orig_host = (parsed_orig.hostname or "").lower()
+                orig_scheme = (parsed_orig.scheme or "").lower()
+            except ValueError:
+                orig_host, orig_scheme = "", ""
+            is_local_orig = orig_host in allowed_hosts and orig_scheme in ("http", "https")
+            is_auth_same_orig = (
+                has_valid_token
+                and orig_scheme in ("http", "https")
+                and bool(orig_host)
+                and (orig_host == host_only or orig_host == xf_host_only)
+            )
+            if not (is_local_orig or is_auth_same_orig):
+                self._send_json({"ok": False, "error": "Forbidden origin"}, status=403)
+                return False
+
+        if require_api_token and expected_tok and not has_valid_token:
+            self._send_json({"ok": False, "error": "Unauthorized"}, status=401)
+            return False
+        return True
+
     def _read_json_body(self) -> dict[str, Any]:
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise ValueError("Transfer-Encoding is not supported")
         raw_len = self.headers.get("Content-Length", "0") or "0"
         length = int(raw_len)
         if length < 0:
             raise ValueError("Invalid negative Content-Length")
         if length == 0:
             return {}
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            raise ValueError("Content-Type must be application/json")
         if length > _MAX_REQUEST_BODY_BYTES:
             raise ValueError(f"Request body exceeds {_MAX_REQUEST_BODY_BYTES} byte limit")
         raw = self.rfile.read(length)
@@ -4020,9 +4106,18 @@ class AlgoStudioHandler(BaseHTTPRequestHandler):
             raise ValueError("JSON body must be an object")
         return parsed
 
+    def do_OPTIONS(self) -> None:
+        if not self._check_local_origin_and_host(require_api_token=False):
+            return
+        self.send_response(204)
+        self._send_security_headers()
+        self.end_headers()
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         route = parsed.path
+        if not self._check_local_origin_and_host(require_api_token=route.startswith("/api/")):
+            return
 
         if route in ("/favicon.ico", "/favicon.svg", "/favicon.png", "/apple-touch-icon.png"):
             fav_path = PUBLIC_DIR / "favicon.svg"
@@ -4118,6 +4213,8 @@ class AlgoStudioHandler(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def do_POST(self) -> None:
+        if not self._check_local_origin_and_host(require_api_token=True):
+            return
         parsed = urlparse(self.path)
         route = parsed.path
 
@@ -4132,6 +4229,7 @@ class AlgoStudioHandler(BaseHTTPRequestHandler):
         except (ValueError, TypeError) as exc:
             self._send_json({"ok": False, "error": f"Invalid request: {exc}"}, status=400)
         except Exception:
+            traceback.print_exc(file=sys.stderr)
             self._send_json({"ok": False, "error": "Internal server error"}, status=500)
 
     def _handle_post_route(self, route: str, body: dict[str, Any]) -> None:

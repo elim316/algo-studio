@@ -2142,6 +2142,105 @@ console.log('UNDO_REDO_ENGINE_OK');
         self.assertEqual(healed["drafts"].get("1:python"), real_d1)
         self.assertEqual(healed["drafts"].get("19:python"), real_d19)
 
+    def test_v241_security_and_reliability_hardening(self) -> None:
+        import http.client
+        import stat
+        import tempfile
+        import threading
+        import algo_studio_v3 as v3
+        import curated_lists as cl
+
+        # 1. HTTP CSRF / Content-Type / Origin / Host / API Token guards
+        srv = server._ReusableThreadingHTTPServer(("127.0.0.1", 0), server.AlgoStudioHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        orig_tok = os.environ.get("ALGO_STUDIO_API_TOKEN")
+        os.environ.pop("ALGO_STUDIO_API_TOKEN", None)
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                conn.request("POST", "/api/run", body=b'{"day":1}', headers={"Content-Type": "text/plain"})
+                r_ct = conn.getresponse()
+                r_ct.read()
+                self.assertEqual(r_ct.status, 400)
+
+                conn.request(
+                    "POST",
+                    "/api/run",
+                    body=b'{"day":1}',
+                    headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+                )
+                r_orig = conn.getresponse()
+                r_orig.read()
+                self.assertEqual(r_orig.status, 403)
+
+                conn.request("GET", "/api/state", headers={"Host": "evil.example:8788"})
+                r_host = conn.getresponse()
+                r_host.read()
+                self.assertEqual(r_host.status, 403)
+
+                os.environ["ALGO_STUDIO_API_TOKEN"] = "secret-local-tok-789"
+                conn.request("POST", "/api/grade-think-aloud", body=b'{"day":1,"transcript":"hi"}', headers={"Content-Type": "application/json"})
+                r_unauth = conn.getresponse()
+                r_unauth.read()
+                self.assertEqual(r_unauth.status, 401)
+
+                conn.request(
+                    "POST",
+                    "/api/grade-think-aloud",
+                    body=b'{"day":1,"transcript":"hi"}',
+                    headers={"Content-Type": "application/json", "X-Algo-Studio-Token": "secret-local-tok-789"},
+                )
+                r_auth = conn.getresponse()
+                r_auth.read()
+                self.assertEqual(r_auth.status, 200)
+            finally:
+                conn.close()
+        finally:
+            if orig_tok is None:
+                os.environ.pop("ALGO_STUDIO_API_TOKEN", None)
+            else:
+                os.environ["ALGO_STUDIO_API_TOKEN"] = orig_tok
+            srv.shutdown()
+            srv.server_close()
+
+        # 2. SQLite authorizer blocks zeroblob/randomblob & bounds REGEXP
+        for evil_blob_sql in (
+            "SELECT zeroblob(100000000);",
+            "SELECT randomblob(100000000);",
+        ):
+            res_blob = cl.execute_curated_sql(cl.get_problem("sql-1757"), evil_blob_sql)
+            self.assertFalse(res_blob["allPassed"])
+            self.assertTrue(res_blob.get("error"))
+
+        # 3. Subprocess stdin handles >131KB payload without MAX_ARG_STRLEN OSError
+        d1 = cd.PROBLEMS_BY_DAY[1]
+        padded_code = ("# " + "x" * 140_000 + "\n") + d1["solutionCode"]["python"]
+        bench_res = v3.run_complexity_benchmark(d1, "python", padded_code, python_bin=server.PYTHON_BIN)
+        self.assertTrue(bench_res.get("ok"), f"Large code benchmark failed: {bench_res}")
+
+        # 4. merge_progress_dicts sanitises malformed remote payloads & strips XSS strings
+        malformed_remote = {
+            "bookmarks": ["lc-1", {"bad": "unhashable"}, 123, "lc-1"],
+            "streak": "not-an-int",
+            "flashDrillStats": {"attempted": "bad", "correct": 5, "bestStreak": None},
+            "pressureScores": {"lc-1": {"bestScore": "<img src=x onerror=alert(1)>", "bestTier": 2, "bestStreak": 3}},
+        }
+        merged = v3.merge_progress_dicts({"bookmarks": ["day-1"]}, malformed_remote)
+        self.assertEqual(merged["bookmarks"], ["day-1", "lc-1"])
+        self.assertEqual(merged["streak"], 1)
+        self.assertEqual(merged["pressureScores"]["lc-1"]["bestScore"], 0)
+
+        # 5. Gist token rejects header-injection chars and writes 0o600 atomically
+        with tempfile.TemporaryDirectory() as td:
+            cfg_p = Path(td) / "gist.json"
+            bad_tok = v3.sync_github_gist_local("push", {}, cfg_p, token_override="ghp_abc\r\nInjected: 1")
+            self.assertFalse(bad_tok["ok"])
+            self.assertNotIn("Injected", bad_tok["error"])
+            v3.save_gist_sync_config(cfg_p, "ghp_validtoken12345", "abc123def456")
+            self.assertEqual(stat.S_IMODE(cfg_p.stat().st_mode), 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

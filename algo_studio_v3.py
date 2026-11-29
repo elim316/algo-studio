@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 from typing import Any
@@ -358,7 +359,8 @@ def run_complexity_benchmark(
     safe_env = {k: os.environ[k] for k in safe_env_keys if k in os.environ}
     try:
         proc = subprocess.run(
-            [exe, "-c", runner],
+            [exe, "-"],
+            input=runner,
             capture_output=True,
             text=True,
             timeout=3.5,
@@ -369,6 +371,11 @@ def run_complexity_benchmark(
         return {
             "ok": False,
             "error": "Benchmark timed out (>3.5s), which usually indicates O(N^2) or exponential blowup on larger N.",
+        }
+    except OSError as exc:
+        return {
+            "ok": False,
+            "error": f"Could not launch Python benchmark runner: {type(exc).__name__}",
         }
 
     marker = "__ALGO_BENCH__"
@@ -436,93 +443,201 @@ def run_complexity_benchmark(
     }
 
 
+def _safe_int(val: Any, default: int = 0, lo: int = 0, hi: int = 1_000_000) -> int:
+    if isinstance(val, bool):
+        return default
+    try:
+        return max(lo, min(hi, int(val)))
+    except (ValueError, TypeError):
+        return default
+
+
+def _safe_float(val: Any, default: float = 0.0, lo: float = 0.0, hi: float = 600_000.0) -> float:
+    if isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return default if not math.isfinite(f) else round(max(lo, min(hi, f)), 2)
+    except (ValueError, TypeError):
+        return default
+
+
+def _sanitize_remote_submission(item: Any) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    code = item.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return None
+    lang = str(item.get("language") or "python").strip().lower()[:32]
+    if lang not in ("python", "typescript", "go", "sql"):
+        lang = "python"
+    total = _safe_int(item.get("total"), 0, 0, 500)
+    passed = _safe_int(item.get("passed"), 0, 0, total)
+    if total <= 0 or passed != total:
+        return None
+    return {
+        "id": str(item.get("id") or "")[:64],
+        "submittedAt": str(item.get("submittedAt") or "")[:40],
+        "language": lang,
+        "code": code[:200_000],
+        "passed": passed,
+        "total": total,
+        "runtimeMs": _safe_float(item.get("runtimeMs"), 0.0),
+        "course": str(item.get("course") or "schedule-120")[:40],
+        "problemLabel": str(item.get("problemLabel") or "")[:160],
+    }
+
+
 def merge_progress_dicts(local_prog: dict[str, Any], remote_prog: dict[str, Any]) -> dict[str, Any]:
     """Non-destructively merge local and remote Algo Studio progress objects across devices."""
     merged = copy.deepcopy(local_prog) if isinstance(local_prog, dict) else {}
     rem = remote_prog if isinstance(remote_prog, dict) else {}
 
     def _merge_solved(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
-        out = dict(dst or {})
-        for k, v in (src or {}).items():
-            if k not in out:
-                out[k] = copy.deepcopy(v)
-            elif isinstance(v, dict) and isinstance(out[k], dict):
-                if str(v.get("solvedAt", "")) > str(out[k].get("solvedAt", "")):
-                    out[k] = copy.deepcopy(v)
+        out = dict(dst) if isinstance(dst, dict) else {}
+        if not isinstance(src, dict):
+            return out
+        for k, v in src.items():
+            if not isinstance(k, str) or len(k) > 32 or not isinstance(v, dict):
+                continue
+            clean_v = {
+                "solvedAt": str(v.get("solvedAt") or "")[:40],
+                "rating": str(v.get("rating") or "Good")[:16],
+                "nextReviewDate": str(v.get("nextReviewDate") or "")[:20],
+                "language": str(v.get("language") or "python")[:32],
+                "attempts": _safe_int(v.get("attempts"), 1, 1, 100_000),
+            }
+            if k not in out or not isinstance(out[k], dict):
+                out[k] = clean_v
+            elif clean_v["solvedAt"] > str(out[k].get("solvedAt", "")):
+                out[k] = clean_v
         return out
 
     merged["solvedDays"] = _merge_solved(merged.get("solvedDays") or {}, rem.get("solvedDays") or {})
     merged["solvedLcIds"] = _merge_solved(merged.get("solvedLcIds") or {}, rem.get("solvedLcIds") or {})
 
-    # Union bookmarks preserving order
-    bms = list(merged.get("bookmarks") or [])
+    # Union bookmarks preserving order (strings only)
+    bms = [b for b in (merged.get("bookmarks") or []) if isinstance(b, str) and len(b) <= 100]
     bm_set = set(bms)
-    for b in rem.get("bookmarks") or []:
-        if b not in bm_set:
-            bms.append(b)
-            bm_set.add(b)
+    raw_rem_bms = rem.get("bookmarks")
+    if isinstance(raw_rem_bms, list):
+        for b in raw_rem_bms:
+            if isinstance(b, str) and 0 < len(b) <= 100 and b not in bm_set:
+                bms.append(b)
+                bm_set.add(b)
     merged["bookmarks"] = bms[:500]
 
     # Merge submissions per canonical key deduped by (language, code)
-    subs: dict[str, list[dict[str, Any]]] = copy.deepcopy(merged.get("submissions") or {})
-    for k, r_list in (rem.get("submissions") or {}).items():
-        if not isinstance(r_list, list):
-            continue
-        cur_list = list(subs.get(k) or [])
-        seen = {(str(x.get("language", "")), str(x.get("code", "")).strip()) for x in cur_list if isinstance(x, dict)}
-        for item in r_list:
-            if not isinstance(item, dict):
+    raw_subs = merged.get("submissions")
+    subs: dict[str, list[dict[str, Any]]] = copy.deepcopy(raw_subs) if isinstance(raw_subs, dict) else {}
+    raw_rem_subs = rem.get("submissions")
+    if isinstance(raw_rem_subs, dict):
+        for k, r_list in list(raw_rem_subs.items())[:500]:
+            if not isinstance(k, str) or len(k) > 64 or not isinstance(r_list, list):
                 continue
-            sig = (str(item.get("language", "")), str(item.get("code", "")).strip())
-            if sig not in seen:
-                cur_list.append(copy.deepcopy(item))
-                seen.add(sig)
-        cur_list.sort(key=lambda x: str(x.get("submittedAt", "")), reverse=True)
-        subs[k] = cur_list[:15]
+            cur_list = [x for x in (subs.get(k) or []) if isinstance(x, dict)]
+            seen = {(str(x.get("language", "")), str(x.get("code", "")).strip()) for x in cur_list}
+            for item in r_list[:20]:
+                clean_item = _sanitize_remote_submission(item)
+                if not clean_item:
+                    continue
+                sig = (clean_item["language"], clean_item["code"].strip())
+                if sig not in seen:
+                    cur_list.append(clean_item)
+                    seen.add(sig)
+            cur_list.sort(key=lambda x: str(x.get("submittedAt", "")), reverse=True)
+            subs[k] = cur_list[:15]
     merged["submissions"] = subs
 
-    # Merge dicts where non-empty wins (keep local on conflict)
+    # Merge dicts where non-empty wins (keep local on conflict) with schema validation
     for dict_key in ("drafts", "notes", "whiteboards", "revealedHiddenDays", "coursePositions", "pressureScores"):
-        dst_map = dict(merged.get(dict_key) or {})
-        for k, v in (rem.get(dict_key) or {}).items():
-            if k not in dst_map or not dst_map[k]:
-                dst_map[k] = copy.deepcopy(v)
+        raw_dst = merged.get(dict_key)
+        dst_map: dict[str, Any] = dict(raw_dst) if isinstance(raw_dst, dict) else {}
+        raw_src = rem.get(dict_key)
+        if not isinstance(raw_src, dict):
+            merged[dict_key] = dst_map
+            continue
+        for k, v in list(raw_src.items())[:1000]:
+            if not isinstance(k, str) or len(k) > 100:
+                continue
+            if k in dst_map and dst_map[k]:
+                continue
+            if dict_key in ("drafts", "notes", "coursePositions"):
+                if isinstance(v, str) and v.strip():
+                    dst_map[k] = v[:200_000]
+            elif dict_key == "revealedHiddenDays":
+                dst_map[k] = bool(v)
+            elif dict_key == "pressureScores":
+                if isinstance(v, dict):
+                    dst_map[k] = {
+                        "bestScore": _safe_int(v.get("bestScore"), 0, 0, 1_000_000),
+                        "bestTier": _safe_int(v.get("bestTier"), 1, 1, 10),
+                        "bestStreak": _safe_int(v.get("bestStreak"), 0, 0, 100_000),
+                        "updatedAt": str(v.get("updatedAt") or "")[:40],
+                    }
+            elif dict_key == "whiteboards":
+                if isinstance(v, list):
+                    clean_wb = []
+                    for st in v[:120]:
+                        if not isinstance(st, dict):
+                            continue
+                        st_t = str(st.get("t") or "pen")[:12]
+                        st_c = str(st.get("c") or "ink")[:12]
+                        raw_pts = st.get("pts")
+                        if st_t not in ("pen", "arrow", "box") or st_c not in ("ink", "accent", "green") or not isinstance(raw_pts, list):
+                            continue
+                        pts = [
+                            [_safe_float(p[0], 0.0, 0.0, 1.0), _safe_float(p[1], 0.0, 0.0, 1.0)]
+                            for p in raw_pts[:180]
+                            if isinstance(p, (list, tuple)) and len(p) >= 2 and isinstance(p[0], (int, float)) and isinstance(p[1], (int, float))
+                        ]
+                        if pts:
+                            entry_wb: dict[str, Any] = {"t": st_t, "c": st_c, "pts": pts}
+                            if isinstance(st.get("lbl"), str) and st["lbl"]:
+                                entry_wb["lbl"] = st["lbl"][:12]
+                            clean_wb.append(entry_wb)
+                    if clean_wb:
+                        dst_map[k] = clean_wb
         merged[dict_key] = dst_map
 
     # Merge failedAttemptsByDay taking max count
-    fails = dict(merged.get("failedAttemptsByDay") or {})
-    for k, v in (rem.get("failedAttemptsByDay") or {}).items():
-        try:
-            fails[k] = max(int(fails.get(k, 0)), int(v or 0))
-        except Exception:
-            pass
+    raw_fails = merged.get("failedAttemptsByDay")
+    fails: dict[str, int] = dict(raw_fails) if isinstance(raw_fails, dict) else {}
+    raw_rem_fails = rem.get("failedAttemptsByDay")
+    if isinstance(raw_rem_fails, dict):
+        for k, v in raw_rem_fails.items():
+            if isinstance(k, str) and len(k) <= 32:
+                fails[k] = max(_safe_int(fails.get(k), 0, 0, 100_000), _safe_int(v, 0, 0, 100_000))
     merged["failedAttemptsByDay"] = fails
 
     # Merge exam histories deduped by timestamp
     for hist_key in ("interviewHistory", "oaHistory"):
-        combined = list(merged.get(hist_key) or [])
-        seen_ts = {str(x.get("completedAt") or x.get("date") or json.dumps(x, sort_keys=True)) for x in combined if isinstance(x, dict)}
-        for item in rem.get(hist_key) or []:
-            if not isinstance(item, dict):
-                continue
-            sig = str(item.get("completedAt") or item.get("date") or json.dumps(item, sort_keys=True))
-            if sig not in seen_ts:
-                combined.append(copy.deepcopy(item))
-                seen_ts.add(sig)
+        raw_comb = merged.get(hist_key)
+        combined = [x for x in raw_comb if isinstance(x, dict)] if isinstance(raw_comb, list) else []
+        seen_ts = {str(x.get("completedAt") or x.get("date") or json.dumps(x, sort_keys=True)) for x in combined}
+        raw_rem_hist = rem.get(hist_key)
+        if isinstance(raw_rem_hist, list):
+            for item in raw_rem_hist[:60]:
+                if not isinstance(item, dict):
+                    continue
+                sig = str(item.get("completedAt") or item.get("date") or json.dumps(item, sort_keys=True))
+                if sig not in seen_ts:
+                    combined.append(copy.deepcopy(item))
+                    seen_ts.add(sig)
         merged[hist_key] = combined[-60:]
 
     # Merge flash drill stats
-    lf = merged.get("flashDrillStats") or {}
-    rf = rem.get("flashDrillStats") or {}
+    lf = merged.get("flashDrillStats") if isinstance(merged.get("flashDrillStats"), dict) else {}
+    rf = rem.get("flashDrillStats") if isinstance(rem.get("flashDrillStats"), dict) else {}
     merged["flashDrillStats"] = {
-        "attempted": max(int(lf.get("attempted", 0)), int(rf.get("attempted", 0))),
-        "correct": max(int(lf.get("correct", 0)), int(rf.get("correct", 0))),
-        "bestStreak": max(int(lf.get("bestStreak", 0)), int(rf.get("bestStreak", 0))),
+        "attempted": max(_safe_int(lf.get("attempted"), 0), _safe_int(rf.get("attempted"), 0)),
+        "correct": max(_safe_int(lf.get("correct"), 0), _safe_int(rf.get("correct"), 0)),
+        "bestStreak": max(_safe_int(lf.get("bestStreak"), 0, 0, 100_000), _safe_int(rf.get("bestStreak"), 0, 0, 100_000)),
     }
 
-    merged["streak"] = max(int(merged.get("streak", 1)), int(rem.get("streak", 1)))
-    if str(rem.get("lastActiveDate", "")) > str(merged.get("lastActiveDate", "")):
-        merged["lastActiveDate"] = rem["lastActiveDate"]
+    merged["streak"] = max(_safe_int(merged.get("streak"), 1, 1, 100_000), _safe_int(rem.get("streak"), 1, 1, 100_000))
+    if isinstance(rem.get("lastActiveDate"), str) and str(rem.get("lastActiveDate", "")) > str(merged.get("lastActiveDate", "")):
+        merged["lastActiveDate"] = str(rem["lastActiveDate"])[:20]
 
     return merged
 
@@ -549,12 +664,12 @@ def _github_request(method: str, url: str, token: str, payload: dict[str, Any] |
         body = exc.read().decode("utf-8", errors="replace")
         try:
             err_json = json.loads(body)
-            msg = err_json.get("message") or body[:160]
+            msg = str(err_json.get("message") or body[:160])[:160]
         except Exception:
             msg = body[:160]
         return int(exc.code), {"error": f"GitHub API HTTP {exc.code}: {msg}"}
     except Exception as exc:
-        return 0, {"error": f"Network error contacting GitHub Gist API: {exc}"}
+        return 0, {"error": f"Network error contacting GitHub Gist API ({type(exc).__name__})."}
 
 
 def load_gist_sync_config(config_path: Path) -> dict[str, str]:
@@ -568,19 +683,18 @@ def load_gist_sync_config(config_path: Path) -> dict[str, str]:
                 "gistId": str(raw.get("gistId") or "").strip(),
                 "lastSyncedAt": str(raw.get("lastSyncedAt") or "").strip(),
             }
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"Warning: failed to read {config_path}: {type(exc).__name__}", file=sys.stderr)
     return {"token": "", "gistId": "", "lastSyncedAt": ""}
 
 
 def save_gist_sync_config(config_path: Path, token: str, gist_id: str, last_synced_at: str = "") -> None:
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = config_path.with_suffix(".tmp")
-    tmp.write_text(
-        json.dumps({"token": token, "gistId": gist_id, "lastSyncedAt": last_synced_at}, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    os.chmod(tmp, 0o600)
+    tmp = config_path.parent / f".{config_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    data = json.dumps({"token": token, "gistId": gist_id, "lastSyncedAt": last_synced_at}, indent=2) + "\n"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(data)
     os.replace(tmp, config_path)
 
 
@@ -613,6 +727,8 @@ def sync_github_gist_local(
 
     if not token:
         return {"ok": False, "error": "Enter a GitHub Personal Access Token with gist scope first."}
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{10,256}", token):
+        return {"ok": False, "error": "Invalid GitHub token format."}
 
     if gist_id and not re.fullmatch(r"[A-Za-z0-9]{6,64}", gist_id):
         return {"ok": False, "error": "Invalid Gist ID format. Use the alphanumeric ID from your Gist URL or leave blank to create a new private Gist."}
@@ -678,6 +794,8 @@ def sync_github_gist_local(
         return {"ok": False, "error": res_data.get("error") or f"GitHub Gist save failed (HTTP {status})."}
 
     new_gist_id = str(res_data.get("id") or gist_id)
+    if new_gist_id and not re.fullmatch(r"[A-Za-z0-9]{6,64}", new_gist_id):
+        return {"ok": False, "error": "Received unexpected Gist ID format from GitHub API."}
     save_gist_sync_config(config_path, token, new_gist_id, now_stamp)
     return {
         "ok": True,

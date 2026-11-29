@@ -1362,7 +1362,7 @@
       bodyHtml =
         `<div class="inner-box" style="border-left:3px solid ${survived ? 'var(--success)' : 'var(--warn)'}; display:flex; flex-direction:column; gap:8px;">` +
         `<div style="font-size:14px; font-weight:650; color:var(--fg);">${survived ? 'Recall Drill Complete' : 'Out of Lives'} (${pr.stepIdx} / ${pr.lines.length} lines)</div>` +
-        `<div class="muted">Final Score: <span class="tabular" style="color:var(--fg); font-weight:650;">${pr.score}</span> | Max Streak: <span class="tabular">${pr.maxStreak}</span> | Saved Best: <span class="tabular">${best?.bestScore ?? pr.score}</span></div>` +
+        `<div class="muted">Final Score: <span class="tabular" style="color:var(--fg); font-weight:650;">${Number(pr.score) || 0}</span> | Max Streak: <span class="tabular">${Number(pr.maxStreak) || 0}</span> | Saved Best: <span class="tabular">${Number(best?.bestScore ?? pr.score) || 0}</span></div>` +
         `<div style="display:flex; gap:8px; flex-wrap:wrap;">` +
         `<button type="button" class="btn-primary" id="pressure-retry-btn">Run Again</button>` +
         `<button type="button" id="pressure-next-tier-btn">Try Tier ${Math.min(3, pr.tier + 1)}</button>` +

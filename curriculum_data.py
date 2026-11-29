@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+import sys
 from typing import Any
 
 from curated_hidden_58 import CURATED_HIDDEN_58
@@ -34,7 +35,8 @@ def _load_curated_by_id() -> dict[str, dict[str, Any]]:
         raw = json.loads(cat_path.read_text(encoding="utf-8"))
         by_id = raw.get("problemsById")
         return by_id if isinstance(by_id, dict) else {}
-    except Exception:
+    except Exception as exc:
+        print(f"Warning: failed to load {cat_path}: {exc}", file=sys.stderr)
         return {}
 
 
@@ -1667,7 +1669,7 @@ def _build_full_problem(sched: dict[str, Any]) -> dict[str, Any]:
             "walkthrough": cur_copy.get("walkthrough") or "",
             "traceSteps": cur_copy.get("traceSteps") or [
                 {"step": 1, "focus": "Initialise state & guard clauses", "stateVars": f"{sched['lc']} base state", "note": "Handle empty, single-element, or degenerate boundaries upfront."},
-                {"step": 2, "focus": "Execute core invariant", "stateVars": f"Pattern: {sched['tags'][0]}", "note": pivot or f"Apply optimal transition for {sched['title']}."},
+                {"step": 2, "focus": "Execute core invariant", "stateVars": f"Pattern: {(sched.get('tags') or ['Core'])[0]}", "note": pivot or f"Apply optimal transition for {sched['title']}."},
                 {"step": 3, "focus": "Return verified result", "stateVars": f"Target: {(cur_copy.get('complexity') or {}).get('optimalTime', 'Optimal')}", "note": "Confirm boundary conditions before returning."},
             ],
             "complexity": cur_copy.get("complexity") or {},

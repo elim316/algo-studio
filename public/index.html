@@ -5306,9 +5306,13 @@
       }
       gutter.innerHTML = gutterHtml;
 
-      gutter.querySelectorAll('.gutter-line').forEach((rowEl) => {
-        rowEl.addEventListener('click', () => {
+      if (!gutter.dataset.bpBound) {
+        gutter.dataset.bpBound = '1';
+        gutter.addEventListener('click', (ev) => {
+          const rowEl = ev.target?.closest?.('.gutter-line');
+          if (!rowEl) return;
           const ln = Number(rowEl.getAttribute('data-line-num'));
+          if (!ln) return;
           if (state.breakpoints.has(ln)) {
             state.breakpoints.delete(ln);
           } else {
@@ -5324,7 +5328,7 @@
             updateEditorRender();
           }
         });
-      });
+      }
 
       if (state.errorLine && state.errorLine >= 1 && state.errorLine <= lineCount) {
         errBand.style.display = 'block';
@@ -8924,8 +8928,8 @@
           `<span class="submission-badge-acc">Accepted</span>` +
           `<span style="font-weight:650; color:var(--fg);" class="tabular">#${displayNum}</span>` +
           `<span class="tag-pill" style="font-size:10.5px;">${escapeHtml(langLbl)}</span>` +
-          `<span class="muted tabular">${sub.passed}/${sub.total} passed</span>` +
-          `<span class="muted tabular">${sub.runtimeMs ?? 0} ms</span>` +
+          `<span class="muted tabular">${Number(sub.passed) || 0}/${Number(sub.total) || 0} passed</span>` +
+          `<span class="muted tabular">${Number(sub.runtimeMs ?? 0) || 0} ms</span>` +
           `<span class="muted tabular">${escapeHtml(sub.submittedAt || '')}</span>` +
           courseBadge +
           `</div>` +
@@ -11794,9 +11798,10 @@
           if (cachedDraftsRaw) {
             const cachedDrafts = JSON.parse(cachedDraftsRaw);
             if (cachedDrafts && typeof cachedDrafts === 'object') {
-              const missingOnServer = {};
+              const missingOnServer = Object.create(null);
               const serverDrafts = state.progress.drafts || {};
               for (const [k, v] of Object.entries(cachedDrafts)) {
+                if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
                 if (typeof v === 'string' && v.trim() && !isStalePlaceholderDraftKey(k, v) && (!serverDrafts[k] || !String(serverDrafts[k]).trim())) {
                   missingOnServer[k] = v;
                 }

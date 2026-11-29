@@ -54,6 +54,7 @@
       interimText: '',
       grade: null,
       grading: false,
+      autoGraded: false,
     },
     /* Gist sync state */
     gist: {
@@ -653,10 +654,18 @@
     const R = rows.length;
     const C = rows[0].length;
 
-    // Locate previous matrix for mutation diff
+    // Locate previous matrix by variable reference name first (stable across heap_N shifts), then by id
     let prevRows = null;
     if (prevFrame) {
-      const prevObj = (prevFrame.heapObjects || []).find((o) => o.id === mat.obj.id && Array.isArray(o.elements));
+      const prevRefs = buildRefLabelsMap(prevFrame);
+      const prevObjs = prevFrame.heapObjects || [];
+      let prevObj = null;
+      if (mat.name) {
+        prevObj = prevObjs.find((o) => Array.isArray(o.elements) && (prevRefs.get(o.id) || []).includes(mat.name)) || null;
+      }
+      if (!prevObj) {
+        prevObj = prevObjs.find((o) => o.id === mat.obj.id && Array.isArray(o.elements)) || null;
+      }
       if (prevObj) prevRows = prevObj.elements;
     }
 
@@ -970,25 +979,41 @@
     if (cntEl) cntEl.textContent = `${v3State.wbStrokes.length} ${v3State.wbStrokes.length === 1 ? 'stroke' : 'strokes'}`;
   }
 
+  function flushWhiteboardSave() {
+    if (!v3State.wbSaveTimer) return;
+    clearTimeout(v3State.wbSaveTimer);
+    v3State.wbSaveTimer = null;
+    const bridge = B();
+    const key = v3State.wbProbKey;
+    if (!key || !bridge?.apiPost) return;
+    const payloadStrokes = v3State.wbStrokes.slice(0, 120);
+    bridge.apiPost('/api/progress', {
+      whiteboardKey: key,
+      whiteboardStrokes: payloadStrokes,
+    }, { keepalive: true }).catch(() => {});
+  }
+
   function scheduleWhiteboardSave() {
     const bridge = B();
     const key = v3State.wbProbKey || bridge?.activeProblemKey?.() || '';
     if (!key) return;
+    const payloadStrokes = v3State.wbStrokes.slice(0, 120);
     if (bridge?.state?.progress) {
       bridge.state.progress.whiteboards = bridge.state.progress.whiteboards || {};
-      bridge.state.progress.whiteboards[key] = v3State.wbStrokes.slice(0, 120);
+      bridge.state.progress.whiteboards[key] = payloadStrokes;
     }
     if (v3State.wbSaveTimer) clearTimeout(v3State.wbSaveTimer);
     v3State.wbSaveTimer = setTimeout(() => {
       v3State.wbSaveTimer = null;
       bridge?.apiPost?.('/api/progress', {
         whiteboardKey: key,
-        whiteboardStrokes: v3State.wbStrokes.slice(0, 120),
+        whiteboardStrokes: payloadStrokes,
       }).catch(() => {});
     }, 350);
   }
 
   function loadWhiteboardForProblem(p) {
+    flushWhiteboardSave();
     const bridge = B();
     const key = bridge?.activeProblemKey?.(p) || (p ? (p.isCurated ? String(p.id) : `day-${p.day}`) : '');
     v3State.wbProbKey = key;
@@ -1158,12 +1183,19 @@
     canvas.addEventListener('pointerup', finishStroke);
     canvas.addEventListener('pointercancel', finishStroke);
 
-    // Redraw cleanly on Light/Dark theme switch
+    // Redraw cleanly on Light/Dark theme switch or panel resize
     document.getElementById('theme-btn')?.addEventListener('click', () => {
       setTimeout(() => {
         if (v3State.wbOpen) resizeAndDrawWhiteboard();
       }, 40);
     });
+    const wbWrap = card.querySelector('.whiteboard-canvas-wrap');
+    if (wbWrap && typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (v3State.wbOpen) resizeAndDrawWhiteboard();
+      });
+      ro.observe(wbWrap);
+    }
   }
 
   /* ==========================================================================
@@ -1214,7 +1246,7 @@
       const cy = yOf(p.ops);
       return (
         `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.5"></circle>` +
-        `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="9.5" fill="var(--fg-secondary)" font-family="var(--font-mono)">N=${p.n}</text>`
+        `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="9.5" fill="var(--fg-secondary)" font-family="var(--font-mono)">N=${Number(p.n) || 0}</text>`
       );
     }).join('');
 
@@ -1368,6 +1400,15 @@
     return all;
   }
 
+  function fisherYatesShuffle(arr) {
+    const out = arr.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+
   function startNextFlashCard() {
     stopFlashTimer();
     const pool = pickFlashPool();
@@ -1380,11 +1421,8 @@
 
     const correctTag = chosen.tags[0];
     const allTags = Array.from(new Set((B()?.state?.problems || []).map((p) => p.tags?.[0]).filter(Boolean)));
-    const distractors = allTags
-      .filter((t) => t !== correctTag && !chosen.tags.includes(t))
-      .sort(() => Math.random() - 0.5)
-      .slice(0, 3);
-    const choices = [correctTag, ...distractors].sort(() => Math.random() - 0.5);
+    const distractors = fisherYatesShuffle(allTags.filter((t) => t !== correctTag && !chosen.tags.includes(t))).slice(0, 3);
+    const choices = fisherYatesShuffle([correctTag, ...distractors]);
 
     v3State.flash.active = true;
     v3State.flash.revealed = false;
@@ -1396,6 +1434,9 @@
 
     v3State.flash.timerId = setInterval(() => {
       if (!v3State.flash.active || v3State.flash.revealed) return;
+      const coachOpen = document.getElementById('pane-coach')?.classList.contains('active');
+      const flashOpen = document.getElementById('coach-panel-flash')?.style.display !== 'none';
+      if (!coachOpen || !flashOpen) return;
       v3State.flash.timeLeft = Math.max(0, v3State.flash.timeLeft - 1);
       updateFlashRing();
       if (v3State.flash.timeLeft <= 0) {
@@ -1740,6 +1781,8 @@
         v3State.thinkAloud.grade = res;
         renderThinkAloudGradeCard();
       }
+    } catch (_) {
+      // Surface failure non-intrusively without breaking UI state or triggering infinite retries
     } finally {
       v3State.thinkAloud.grading = false;
       if (btn) {
@@ -1784,6 +1827,7 @@
       v3State.thinkAloud.problemId = pid;
       v3State.thinkAloud.transcript = '';
       v3State.thinkAloud.grade = null;
+      v3State.thinkAloud.autoGraded = false;
     }
 
     const stageLabels = { 1: 'Clarify', 2: 'Plan & Big-O', 3: 'Code', 4: 'Edge Cases' };
@@ -1830,7 +1874,8 @@
     });
     if (v3State.thinkAloud.grade) {
       renderThinkAloudGradeCard();
-    } else if (examState.mockFinalGrade && v3State.thinkAloud.transcript.trim()) {
+    } else if (examState.mockFinalGrade && v3State.thinkAloud.transcript.trim() && !v3State.thinkAloud.autoGraded) {
+      v3State.thinkAloud.autoGraded = true;
       gradeThinkAloud(prob);
     }
   }

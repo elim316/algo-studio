@@ -106,10 +106,13 @@ def _patched_subprocess_run(
     timeout: float | None = None,
     **kwargs: Any,
 ) -> subprocess.CompletedProcess[str]:
-    if isinstance(cmd, (list, tuple)) and len(cmd) >= 3 and str(cmd[1]) == "-c":
+    if isinstance(cmd, (list, tuple)) and len(cmd) >= 2:
         exe = os.path.basename(str(cmd[0])).lower()
         if "python" in exe or str(cmd[0]) in (server.PYTHON_BIN, cl.PYTHON_BIN, sys.executable):
-            return _inprocess_python_run([str(x) for x in cmd], timeout=timeout)
+            if len(cmd) >= 3 and str(cmd[1]) == "-c":
+                return _inprocess_python_run([str(x) for x in cmd], timeout=timeout)
+            if str(cmd[1]) == "-" and isinstance(kwargs.get("input"), str):
+                return _inprocess_python_run([str(cmd[0]), "-c", kwargs["input"]], timeout=timeout)
     return subprocess.CompletedProcess(
         args=cmd,
         returncode=1,

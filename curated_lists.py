@@ -143,8 +143,11 @@ def _register_mysql_compat(conn: sqlite3.Connection) -> None:
     def _regexp(pattern: Any, text: Any) -> int:
         if pattern is None or text is None:
             return 0
+        pat_s, txt_s = str(pattern), str(text)
+        if len(pat_s) > 256 or len(txt_s) > 4096:
+            return 0
         try:
-            return 1 if re.search(str(pattern), str(text)) else 0
+            return 1 if re.search(pat_s, txt_s) else 0
         except re.error:
             return 0
 
@@ -234,7 +237,7 @@ _SQL_ALLOWED_ACTIONS = {
 }
 if hasattr(sqlite3, "SQLITE_RECURSIVE"):
     _SQL_ALLOWED_ACTIONS.add(sqlite3.SQLITE_RECURSIVE)
-_SQL_BLOCKED_FUNCTIONS = {"load_extension", "fts3_tokenizer"}
+_SQL_BLOCKED_FUNCTIONS = {"load_extension", "fts3_tokenizer", "zeroblob", "randomblob"}
 
 
 def _exec_single_sql(seed_sql: str, query_sql: str) -> tuple[list[str], list[dict[str, Any]]]:
@@ -713,23 +716,26 @@ def execute_curated_python(
         "    buf = io.StringIO()\n"
         "    old_stdout = sys.stdout\n"
         "    raw_args = copy.deepcopy(tc.get('args', []))\n"
-        "    trace_state = {'last_line': None, 'return_line': None, 'locals': {}, 'frames': []}\n"
+        "    trace_state = {'last_line': None, 'return_line': None, 'locals': {}, 'frames': [], 'overhead_s': 0.0}\n"
         "    do_trace = CAPTURE_FRAMES and idx < 2\n"
         "    def _tracer(frame, event, arg):\n"
         "        if frame.f_code.co_filename == '<user_code>' and frame.f_code.co_name != '<module>':\n"
         "            ln = frame.f_lineno\n"
         "            prev_ln = trace_state['last_line']\n"
         "            trace_state['last_line'] = ln\n"
-        "            snap, structured = {}, {}\n"
-        "            for k, v in frame.f_locals.items():\n"
-        "                if k != 'self' and not k.startswith('_') and not callable(v):\n"
-        "                    snap[k] = _safe_repr(v); structured[k] = _json_val(v)\n"
-        "            trace_state['locals'] = snap\n"
         "            if event == 'return': trace_state['return_line'] = ln\n"
-        "            if do_trace and event in ('line', 'return') and len(trace_state['frames']) < 80:\n"
-        "                src_ln = USER_LINES[ln - 1].strip() if 1 <= ln <= len(USER_LINES) else ''\n"
-        "                pt_snap = _build_pt_snapshot(method_name + '(...)', frame, event, arg)\n"
-        "                trace_state['frames'].append({'step': len(trace_state['frames']) + 1, 'line': ln, 'prevLine': prev_ln, 'source': src_ln, 'event': event, 'locals': structured, 'returnValue': _json_val(arg) if event == 'return' else None, **pt_snap})\n"
+        "            need_snap = len(trace_state['frames']) < 80 or event in ('return', 'exception')\n"
+        "            need_frame = do_trace and event in ('line', 'return') and len(trace_state['frames']) < 80\n"
+        "            if need_snap or need_frame:\n"
+        "                _ts0 = time.perf_counter()\n"
+        "                if need_snap:\n"
+        "                    trace_state['locals'] = {k: _safe_repr(v) for k, v in frame.f_locals.items() if k != 'self' and not k.startswith('_') and not callable(v)}\n"
+        "                if need_frame:\n"
+        "                    src_ln = USER_LINES[ln - 1].strip() if 1 <= ln <= len(USER_LINES) else ''\n"
+        "                    structured = {k: _json_val(v) for k, v in frame.f_locals.items() if k != 'self' and not k.startswith('_') and not callable(v)}\n"
+        "                    pt_snap = _build_pt_snapshot(method_name + '(...)', frame, event, arg)\n"
+        "                    trace_state['frames'].append({'step': len(trace_state['frames']) + 1, 'line': ln, 'prevLine': prev_ln, 'source': src_ln, 'event': event, 'locals': structured, 'returnValue': _json_val(arg) if event == 'return' else None, **pt_snap})\n"
+        "                trace_state['overhead_s'] += time.perf_counter() - _ts0\n"
         "        return _tracer\n"
         "    t0 = time.perf_counter()\n"
         "    try:\n"
@@ -809,7 +815,7 @@ def execute_curated_python(
         "        finally:\n"
         "            sys.settrace(None)\n"
         "            sys.stdout = old_stdout\n"
-        "        dt_ms = round((time.perf_counter() - t0) * 1000, 2)\n"
+        "        dt_ms = round(max(0.0, (time.perf_counter() - t0) - trace_state['overhead_s']) * 1000, 2)\n"
         "        exp = tc.get('expected')\n"
         "        if custom_driver == 'randomized-set' and isinstance(exp, list) and isinstance(actual, list) and len(exp) == len(actual):\n"
         "            ok = all((a in e if isinstance(e, list) else a == e) for a, e in zip(actual, exp))\n"
@@ -825,7 +831,7 @@ def execute_curated_python(
         "        results.append({'index': idx + 1, 'label': tc.get('label', f'Case {idx + 1}'), 'input': tc.get('args', []), 'inputDisplay': tc.get('inputDisplay', ''), 'expected': exp, 'actual': actual, 'passed': ok, 'hidden': False, 'runtimeMs': dt_ms, 'stdout': buf.getvalue().strip(), 'suspectLine': ret_ln if not ok else None, 'suspectSource': ret_src if not ok else '', 'localsSnapshot': trace_state['locals'] if not ok else {}, 'frames': trace_state['frames']})\n"
         "    except Exception as exc:\n"
         "        sys.settrace(None); sys.stdout = old_stdout\n"
-        "        dt_ms = round((time.perf_counter() - t0) * 1000, 2)\n"
+        "        dt_ms = round(max(0.0, (time.perf_counter() - t0) - trace_state['overhead_s']) * 1000, 2)\n"
         "        tb = traceback.extract_tb(exc.__traceback__)\n"
         "        u_frames = [f for f in tb if f.filename == '<user_code>']\n"
         "        _raw_ln = getattr(exc, 'lineno', None)\n"
