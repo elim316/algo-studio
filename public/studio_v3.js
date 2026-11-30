@@ -98,6 +98,7 @@
         max-width: 100%;
         box-sizing: border-box;
         overflow: hidden;
+        overflow-anchor: none;
       }
       .pt-rich-visual-strip.visible { display: flex; }
       .pt-rich-header {
@@ -837,22 +838,31 @@
       strip.classList.remove('visible');
       return;
     }
+    const prevScrollEl = strip.querySelector('.pt-rich-canvas-scroll');
+    const savedScrollTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
+    const savedScrollLeft = prevScrollEl ? prevScrollEl.scrollLeft : 0;
+    const renderRichContent = (html) => {
+      strip.innerHTML = html;
+      strip.classList.add('visible');
+      const nextScrollEl = strip.querySelector('.pt-rich-canvas-scroll');
+      if (nextScrollEl) {
+        nextScrollEl.scrollTop = savedScrollTop;
+        nextScrollEl.scrollLeft = savedScrollLeft;
+      }
+    };
     const tree = detectBinaryTree(frame);
     if (tree) {
-      strip.innerHTML = renderTreeVisualHtml(tree);
-      strip.classList.add('visible');
+      renderRichContent(renderTreeVisualHtml(tree));
       return;
     }
     const mat = detectMatrix2D(frame);
     if (mat) {
-      strip.innerHTML = renderMatrixVisualHtml(mat, frame, prevFrame);
-      strip.classList.add('visible');
+      renderRichContent(renderMatrixVisualHtml(mat, frame, prevFrame));
       return;
     }
     const graph = detectGraphAdjacency(frame);
     if (graph) {
-      strip.innerHTML = renderGraphVisualHtml(graph, frame);
-      strip.classList.add('visible');
+      renderRichContent(renderGraphVisualHtml(graph, frame));
       return;
     }
     strip.classList.remove('visible');

@@ -1357,6 +1357,7 @@
       border: 1px solid var(--border-col);
       min-width: 0;
       max-width: 100%;
+      overflow-anchor: none;
     }
 
     .vis-header-bar {
@@ -1814,9 +1815,11 @@
     }
 
     .pt-code-lines {
+      position: relative;
       flex: 1;
       min-height: 0;
       overflow: auto;
+      overflow-anchor: none;
       padding: 6px 0;
       font-family: var(--font-mono);
       font-size: 12px;
@@ -1972,6 +1975,7 @@
       border: 1px solid var(--border-col);
       overflow-x: auto;
       overflow-y: auto;
+      overflow-anchor: none;
       height: 100%;
       min-height: 0;
       min-width: 0;
@@ -5398,19 +5402,24 @@
       }
     }
 
-    function setTraceHighlight(lineNum, prevLineNum = null, eventType = 'line') {
+    function setTraceHighlight(lineNum, prevLineNum = null, eventType = 'line', autoScroll = true) {
       state.traceLine = lineNum ? Number(lineNum) : null;
       state.prevTraceLine = prevLineNum ? Number(prevLineNum) : null;
       state.traceEvent = eventType || 'line';
+      const ef = document.getElementById('editor-frame');
+      const savedEfTop = ef ? ef.scrollTop : 0;
+      const savedEfLeft = ef ? ef.scrollLeft : 0;
       updateEditorRender();
-      if (state.traceLine) {
-        const ef = document.getElementById('editor-frame');
-        if (ef) {
+      if (ef) {
+        if (autoScroll && state.traceLine) {
           const lineTop = 12 + (state.traceLine - 1) * 20;
           const lineBottom = lineTop + 20;
           if (lineTop < ef.scrollTop + 20 || lineBottom > ef.scrollTop + ef.clientHeight - 20) {
             ef.scrollTop = Math.max(0, lineTop - Math.floor(ef.clientHeight / 2) + 10);
           }
+        } else {
+          ef.scrollTop = savedEfTop;
+          ef.scrollLeft = savedEfLeft;
         }
       }
     }
@@ -5753,13 +5762,16 @@
       );
     }
 
-    function drawPythonTutorArrows() {
+    function drawPythonTutorArrows(preserveScroll = null) {
       const stage = document.getElementById('pt-stage-wrap');
       const svg = document.getElementById('pt-arrows-svg');
       if (!stage || !svg) return;
 
       const stageRect = stage.getBoundingClientRect();
       if (stageRect.width === 0 || stageRect.height === 0) return;
+
+      const savedLeft = preserveScroll && typeof preserveScroll.left === 'number' ? preserveScroll.left : stage.scrollLeft;
+      const savedTop = preserveScroll && typeof preserveScroll.top === 'number' ? preserveScroll.top : stage.scrollTop;
 
       svg.style.width = '0px';
       svg.style.height = '0px';
@@ -5770,6 +5782,9 @@
       svg.setAttribute('height', `${fullH}`);
       svg.style.width = `${fullW}px`;
       svg.style.height = `${fullH}px`;
+
+      stage.scrollLeft = savedLeft;
+      stage.scrollTop = savedTop;
 
       let pathsHtml = `
         <defs>
@@ -5858,6 +5873,9 @@
       const staleBadge = document.getElementById('pt-code-stale-badge');
       if (!linesEl) return;
 
+      const savedCodeTop = linesEl.scrollTop;
+      const savedCodeLeft = linesEl.scrollLeft;
+
       const p = currentProblem();
       const editorVal = document.getElementById('code-editor')?.value || '';
       const rawCode = isUserMode
@@ -5874,6 +5892,18 @@
         staleBadge.style.display = isEdited ? 'inline-flex' : 'none';
       }
       if (pillEl) {
+        if (!pillEl.dataset.jumpBound) {
+          pillEl.dataset.jumpBound = '1';
+          pillEl.style.cursor = 'pointer';
+          pillEl.title = 'Click to scroll to the active executing line';
+          pillEl.addEventListener('click', () => {
+            const curRow = linesEl.querySelector('.pt-code-line.pt-line-cur, .pt-code-line.pt-line-return, .pt-code-line.pt-line-error');
+            if (!curRow) return;
+            const paneH = linesEl.clientHeight || 200;
+            const rowH = curRow.offsetHeight || 20;
+            linesEl.scrollTop = Math.max(0, curRow.offsetTop - Math.floor(paneH / 2) + Math.floor(rowH / 2));
+          });
+        }
         pillEl.classList.remove('is-next', 'is-return', 'is-error');
         if (!frame) {
           pillEl.textContent = 'Ready';
@@ -5974,18 +6004,9 @@
         });
       });
 
-      // Keep the active executing line centred inside the trace code pane without scrolling the outer page
-      if (curLn && curLn >= 1 && curLn <= srcLines.length) {
-        const activeRow = linesEl.querySelector(`.pt-code-line[data-pt-line="${curLn}"]`);
-        if (activeRow) {
-          const rowTop = activeRow.offsetTop;
-          const rowH = activeRow.offsetHeight || 20;
-          const paneH = linesEl.clientHeight || 200;
-          if (rowTop < linesEl.scrollTop + 24 || rowTop + rowH > linesEl.scrollTop + paneH - 24) {
-            linesEl.scrollTop = Math.max(0, rowTop - Math.floor(paneH / 2) + Math.floor(rowH / 2));
-          }
-        }
-      }
+      // Preserve the user's current scroll view inside the trace code pane across steps
+      linesEl.scrollTop = savedCodeTop;
+      linesEl.scrollLeft = savedCodeLeft;
     }
 
     async function loadOptimalTraceFrames(dayOrId, tcIdx = 0) {
@@ -6040,6 +6061,22 @@
       const lastBtn = document.getElementById('vis-last-btn');
       const framesCol = document.getElementById('vis-array-track');
       const objectsCol = document.getElementById('vis-memory-grid');
+      const paneEl = document.getElementById('pane-workbench');
+      const stageEl = document.getElementById('pt-stage-wrap');
+      const savedPaneTop = paneEl ? paneEl.scrollTop : 0;
+      const savedPaneLeft = paneEl ? paneEl.scrollLeft : 0;
+      const savedStageTop = stageEl ? stageEl.scrollTop : 0;
+      const savedStageLeft = stageEl ? stageEl.scrollLeft : 0;
+      const restoreVisualiserScroll = () => {
+        if (stageEl) {
+          stageEl.scrollTop = savedStageTop;
+          stageEl.scrollLeft = savedStageLeft;
+        }
+        if (paneEl) {
+          paneEl.scrollTop = savedPaneTop;
+          paneEl.scrollLeft = savedPaneLeft;
+        }
+      };
 
       if (!frames.length) {
         scrubber.max = '0';
@@ -6048,7 +6085,7 @@
         if (prevBtn) prevBtn.disabled = true;
         if (nextBtn) nextBtn.disabled = true;
         if (lastBtn) lastBtn.disabled = true;
-        setTraceHighlight(null, null);
+        setTraceHighlight(null, null, 'line', false);
         renderPtCodePane(null, isUserMode);
         document.getElementById('vis-step-badge').textContent = 'Ready (Click Run Tests or Visualise Code)';
         document.getElementById('vis-line-formula').textContent =
@@ -6064,8 +6101,12 @@
           `</tbody></table>` +
           `</div>`;
         objectsCol.innerHTML = previewSnap.heapObjects.map((o) => renderHeapObjectHtml(o)).join('');
-        requestAnimationFrame(drawPythonTutorArrows);
         window.StudioV3?.onVisualiserFrame?.(previewSnap, null);
+        restoreVisualiserScroll();
+        requestAnimationFrame(() => {
+          drawPythonTutorArrows({ left: savedStageLeft, top: savedStageTop });
+          restoreVisualiserScroll();
+        });
         return;
       }
 
@@ -6096,9 +6137,9 @@
 
       // Sync dual Python Tutor arrows in the code editor gutter and the side-by-side Code Trace pane
       if (isUserMode && (frame.line || frame.prevLine)) {
-        setTraceHighlight(frame.line, frame.prevLine, frame.event || 'line');
+        setTraceHighlight(frame.line, frame.prevLine, frame.event || 'line', false);
       } else {
-        setTraceHighlight(null, null, 'line');
+        setTraceHighlight(null, null, 'line', false);
       }
       renderPtCodePane(frame, isUserMode);
 
@@ -6174,8 +6215,12 @@
       // Render Heap Objects in `Objects` column
       objectsCol.innerHTML = (frame.heapObjects || []).map((o) => renderHeapObjectHtml(o, prevHeapMap, pointerIndexMap)).join('');
 
-      requestAnimationFrame(drawPythonTutorArrows);
       window.StudioV3?.onVisualiserFrame?.(frame, prevFrame);
+      restoreVisualiserScroll();
+      requestAnimationFrame(() => {
+        drawPythonTutorArrows({ left: savedStageLeft, top: savedStageTop });
+        restoreVisualiserScroll();
+      });
     }
 
     function stopVisualiserPlayback() {

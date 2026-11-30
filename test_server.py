@@ -2241,6 +2241,14 @@ console.log('UNDO_REDO_ENGINE_OK');
             v3.save_gist_sync_config(cfg_p, "ghp_validtoken12345", "abc123def456")
             self.assertEqual(stat.S_IMODE(cfg_p.stat().st_mode), 0o600)
 
+        # 6. Visualiser scroll preservation invariants across steps
+        html = (server.PUBLIC_DIR / "index.html").read_text(encoding="utf-8")
+        v3_js = (server.PUBLIC_DIR / "studio_v3.js").read_text(encoding="utf-8")
+        self.assertIn("restoreVisualiserScroll", html)
+        self.assertIn("savedCodeTop", html)
+        self.assertIn("overflow-anchor: none", html)
+        self.assertIn("savedScrollLeft", v3_js)
+
 
 if __name__ == "__main__":
     unittest.main()
