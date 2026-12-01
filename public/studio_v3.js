@@ -2128,10 +2128,16 @@
      2D grids & transforms, Binary Trees, Linked Lists, Graphs, Intervals,
      Stock Charts, Triangle, N-Queens, and MST Coordinates).
      ========================================================================== */
+  let diagramUidCounter = 0;
+  function nextDiagId(prefix) {
+    return `${prefix}-${++diagramUidCounter}`;
+  }
+
   function extractProblemLcNum(p) {
     if (!p) return null;
     if (Number.isInteger(p.lcNum)) return p.lcNum;
-    const m = String(p.leetcodeId || p.id || '').match(/(\d+)/);
+    const raw = String(p.leetcodeId || p.id || '').trim();
+    const m = raw.match(/^(?:LC\s*|lc-)(\d+)$/i);
     return m ? Number(m[1]) : null;
   }
 
@@ -2206,10 +2212,10 @@
     return (
       Array.isArray(v) &&
       v.length >= 2 &&
-      v.length <= 9 &&
+      v.length <= 12 &&
       Array.isArray(v[0]) &&
       v[0].length >= 2 &&
-      v[0].length <= 9 &&
+      v[0].length <= 14 &&
       v.every((r) => Array.isArray(r) && r.length === v[0].length)
     );
   }
@@ -2415,12 +2421,27 @@
   function renderMatrixSvgCore(grid, opts = {}) {
     const R = grid.length;
     const C = grid[0].length;
-    const cell = opts.cellSize || (Math.max(R, C) >= 7 ? 24 : Math.max(R, C) >= 5 ? 30 : 36);
+    const cell = opts.cellSize || (Math.max(R, C) >= 11 ? 21 : Math.max(R, C) >= 7 ? 24 : Math.max(R, C) >= 5 ? 30 : 36);
     const padX = opts.padX || 12;
     const padY = opts.padY || 12;
     const W = padX * 2 + C * cell;
     const H = padY * 2 + R * cell;
     let body = '';
+    const DIR_ARROWS = { '1': '\u2192', '2': '\u2190', '3': '\u2193', '4': '\u2191' };
+
+    const snakeSqOf = (r, c) => {
+      const fromBottom = R - 1 - r;
+      const offset = fromBottom % 2 === 0 ? c : C - 1 - c;
+      return fromBottom * C + offset + 1;
+    };
+    const snakeCoordBySq = new Map();
+    if (opts.mode === 'snakes') {
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          snakeCoordBySq.set(snakeSqOf(r, c), { r, c });
+        }
+      }
+    }
 
     for (let r = 0; r < R; r++) {
       for (let c = 0; c < C; c++) {
@@ -2428,6 +2449,7 @@
         const y = padY + r * cell;
         const val = grid[r][c];
         const sVal = String(val);
+        let displayVal = sVal;
         let fill = 'var(--surface-2)';
         let stroke = 'var(--border-col)';
         let txtCol = 'var(--fg)';
@@ -2435,7 +2457,7 @@
 
         if (opts.mode === 'islands') {
           if (sVal === '1') {
-            fill = 'rgba(21, 128, 61, 0.22)';
+            fill = 'rgba(21, 128, 61, 0.20)';
             stroke = 'var(--success)';
             txtCol = 'var(--success)';
             fw = '700';
@@ -2475,12 +2497,68 @@
             stroke = 'var(--accent)';
             txtCol = 'var(--accent)';
             fw = '700';
+          } else if (sVal === '.') {
+            displayVal = '';
           }
         } else if (opts.mode === 'flood' && opts.accentVal !== undefined && sVal === String(opts.accentVal)) {
           fill = 'rgba(2, 132, 199, 0.20)';
           stroke = 'var(--accent)';
           txtCol = 'var(--accent)';
           fw = '700';
+        } else if (opts.mode === 'walls-gates') {
+          if (Number(val) >= 2147483647) {
+            displayVal = 'INF';
+            txtCol = 'var(--fg-muted)';
+          } else if (sVal === '-1') {
+            fill = 'var(--fg)';
+            txtCol = 'var(--surface)';
+            fw = '700';
+          } else if (sVal === '0') {
+            fill = 'rgba(21, 128, 61, 0.22)';
+            stroke = 'var(--success)';
+            txtCol = 'var(--success)';
+            fw = '700';
+          } else {
+            fill = 'rgba(2, 132, 199, 0.12)';
+            txtCol = 'var(--accent)';
+            fw = '650';
+          }
+        } else if (opts.mode === 'surrounded') {
+          if (sVal === 'O') {
+            fill = 'rgba(21, 128, 61, 0.18)';
+            stroke = 'var(--success)';
+            txtCol = 'var(--success)';
+            fw = '700';
+          } else {
+            txtCol = 'var(--fg-muted)';
+          }
+        } else if (opts.mode === 'directions') {
+          displayVal = DIR_ARROWS[sVal] || sVal;
+          fw = '700';
+        } else if (opts.mode === 'quad') {
+          if (sVal === '1') {
+            fill = 'rgba(2, 132, 199, 0.18)';
+            stroke = 'var(--accent)';
+            txtCol = 'var(--accent)';
+            fw = '700';
+          } else {
+            fill = 'var(--surface)';
+            txtCol = 'var(--fg-muted)';
+          }
+        } else if (opts.mode === 'snakes') {
+          const sq = snakeSqOf(r, c);
+          const dest = Number(val);
+          fill = (r + c) % 2 === 0 ? 'var(--surface)' : 'var(--surface-2)';
+          displayVal = String(sq);
+          txtCol = 'var(--fg-muted)';
+          if (dest > 0 && dest !== sq) {
+            const isLadder = dest > sq;
+            fill = isLadder ? 'rgba(21, 128, 61, 0.18)' : 'rgba(220, 38, 38, 0.16)';
+            stroke = isLadder ? 'var(--success)' : 'var(--danger, #dc2626)';
+            txtCol = isLadder ? 'var(--success)' : 'var(--danger, #dc2626)';
+            fw = '700';
+            displayVal = `${sq}\u2192${dest}`;
+          }
         }
 
         if (opts.highlightSet && opts.highlightSet.has(`${r},${c}`)) {
@@ -2489,10 +2567,17 @@
           txtCol = 'var(--accent)';
           fw = '700';
         }
+        if (opts.dangerSet && opts.dangerSet.has(`${r},${c}`)) {
+          fill = 'rgba(220, 38, 38, 0.18)';
+          stroke = 'var(--danger, #dc2626)';
+          txtCol = 'var(--danger, #dc2626)';
+          fw = '700';
+        }
 
+        const fz = displayVal.length >= 4 ? Math.max(8, cell <= 24 ? 8 : 9) : displayVal.length === 3 ? (cell <= 24 ? 8.5 : 9.5) : cell <= 21 ? 9.5 : cell <= 24 ? 10 : 12;
         body +=
           `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" fill="${fill}" stroke="${stroke}" stroke-width="1" rx="3"></rect>` +
-          `<text x="${x + cell / 2}" y="${y + cell / 2 + 4}" text-anchor="middle" font-size="${cell <= 24 ? 10 : 12}" font-weight="${fw}" fill="${txtCol}" font-family="var(--font-mono)">${esc(sVal === '.' && opts.mode === 'queens' ? '' : sVal)}</text>`;
+          `<text x="${x + cell / 2}" y="${y + cell / 2 + 3.5}" text-anchor="middle" font-size="${fz}" font-weight="${fw}" fill="${txtCol}" font-family="var(--font-mono)">${esc(displayVal)}</text>`;
       }
     }
 
@@ -2504,6 +2589,49 @@
           `<line x1="${px}" y1="${padY}" x2="${px}" y2="${padY + 9 * cell}" stroke="var(--fg)" stroke-width="1.8"></line>` +
           `<line x1="${padX}" y1="${py}" x2="${padX + 9 * cell}" y2="${py}" stroke="var(--fg)" stroke-width="1.8"></line>`;
       }
+    }
+
+    if (opts.mode === 'quad' && R >= 2 && C >= 2 && R % 2 === 0 && C % 2 === 0) {
+      const mx = padX + (C / 2) * cell;
+      const my = padY + (R / 2) * cell;
+      body +=
+        `<line x1="${mx}" y1="${padY}" x2="${mx}" y2="${padY + R * cell}" stroke="var(--fg)" stroke-width="1.8"></line>` +
+        `<line x1="${padX}" y1="${my}" x2="${padX + C * cell}" y2="${my}" stroke="var(--fg)" stroke-width="1.8"></line>`;
+    }
+
+    if (opts.mode === 'snakes') {
+      const ladId = nextDiagId('prob-lad');
+      const snkId = nextDiagId('prob-snk');
+      body +=
+        `<defs>` +
+        `<marker id="${ladId}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--success)"></path></marker>` +
+        `<marker id="${snkId}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--danger, #dc2626)"></path></marker>` +
+        `</defs>`;
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          const dest = Number(grid[r][c]);
+          const sq = snakeSqOf(r, c);
+          if (dest > 0 && dest !== sq && snakeCoordBySq.has(dest)) {
+            const dst = snakeCoordBySq.get(dest);
+            const x1 = padX + c * cell + cell / 2;
+            const y1 = padY + r * cell + cell / 2;
+            const x2 = padX + dst.c * cell + cell / 2;
+            const y2 = padY + dst.r * cell + cell / 2;
+            const isLadder = dest > sq;
+            const cx = (x1 + x2) / 2 + (isLadder ? -14 : 14);
+            const cy = (y1 + y2) / 2;
+            body += `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${isLadder ? 'var(--success)' : 'var(--danger, #dc2626)'}" stroke-width="1.6" stroke-opacity="0.72" ${isLadder ? '' : 'stroke-dasharray="4 2"'} marker-end="url(#${isLadder ? ladId : snkId})"></path>`;
+          }
+        }
+      }
+    }
+
+    if (opts.pathCells && opts.pathCells.length >= 2) {
+      const pMarkerId = nextDiagId('prob-path-arr');
+      const d = opts.pathCells.map(([r, c], idx) => `${idx === 0 ? 'M' : 'L'} ${(padX + c * cell + cell / 2).toFixed(1)} ${(padY + r * cell + cell / 2).toFixed(1)}`).join(' ');
+      body +=
+        `<defs><marker id="${pMarkerId}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path></marker></defs>` +
+        `<path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-opacity="0.72" marker-end="url(#${pMarkerId})"></path>`;
     }
 
     if (opts.spiralOverlay) {
@@ -2524,7 +2652,7 @@
         }
       }
       const d = pts.map(([r, c], idx) => `${idx === 0 ? 'M' : 'L'} ${(padX + c * cell + cell / 2).toFixed(1)} ${(padY + r * cell + cell / 2).toFixed(1)}`).join(' ');
-      const spiralMarkerId = `prob-spiral-arr-${R}x${C}-${pts.length}`;
+      const spiralMarkerId = nextDiagId('prob-spiral-arr');
       body +=
         `<defs><marker id="${spiralMarkerId}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path></marker></defs>` +
         `<path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-opacity="0.72" marker-end="url(#${spiralMarkerId})"></path>`;
@@ -2536,11 +2664,52 @@
         `<text x="${W / 2}" y="${H - 3}" text-anchor="middle" font-size="9.5" font-weight="650" fill="var(--success)">Atlantic Ocean</text>`;
     }
 
-    const maxW = Math.min(W, opts.maxWidth || 320);
+    const maxW = Math.min(W, opts.maxWidth || (C >= 10 ? 380 : 320));
     return `<svg class="prob-diagram-svg" style="max-width:${maxW}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.aria || '2D grid diagram')}">${body}</svg>`;
   }
 
-  function renderMatrixDiagramHtml(lcNum, vars, parsedOut) {
+  function findMinimaxGridPath(grid, edgeCostFn) {
+    const R = grid.length;
+    const C = grid[0].length;
+    const dist = Array.from({ length: R }, () => new Array(C).fill(Infinity));
+    const prev = Array.from({ length: R }, () => new Array(C).fill(null));
+    const used = Array.from({ length: R }, () => new Array(C).fill(false));
+    dist[0][0] = edgeCostFn(0, 0, 0, 0, true);
+    for (let step = 0; step < R * C; step++) {
+      let br = -1, bc = -1, best = Infinity;
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          if (!used[r][c] && dist[r][c] < best) {
+            best = dist[r][c];
+            br = r;
+            bc = c;
+          }
+        }
+      }
+      if (br < 0) break;
+      used[br][bc] = true;
+      if (br === R - 1 && bc === C - 1) break;
+      for (const [dr, dc] of [[0, 1], [1, 0], [0, -1], [-1, 0]]) {
+        const nr = br + dr, nc = bc + dc;
+        if (nr < 0 || nr >= R || nc < 0 || nc >= C || used[nr][nc]) continue;
+        const cand = Math.max(dist[br][bc], edgeCostFn(br, bc, nr, nc, false));
+        if (cand < dist[nr][nc]) {
+          dist[nr][nc] = cand;
+          prev[nr][nc] = [br, bc];
+        }
+      }
+    }
+    const path = [];
+    let cur = [R - 1, C - 1];
+    while (cur) {
+      path.push(cur);
+      cur = prev[cur[0]][cur[1]];
+    }
+    path.reverse();
+    return { cost: dist[R - 1][C - 1], path };
+  }
+
+  function renderMatrixDiagramHtml(lcNum, vars, parsedOut, tcArgs) {
     if (lcNum === 62 && typeof vars.m === 'number' && typeof vars.n === 'number') {
       const R = Math.min(6, Math.max(2, vars.m));
       const C = Math.min(8, Math.max(2, vars.n));
@@ -2556,8 +2725,22 @@
       );
     }
 
-    if (lcNum === 51 && typeof vars.n === 'number') {
-      const N = Math.min(6, Math.max(4, vars.n));
+    if ((lcNum === 51 || lcNum === 52) && typeof vars.n === 'number') {
+      const N = Math.min(6, Math.max(1, vars.n));
+      if (N < 4) return '';
+      if (lcNum === 52 && N === 4) {
+        const b1 = ['.Q..', '...Q', 'Q...', '..Q.'].map((r) => r.split(''));
+        const b2 = ['..Q.', 'Q...', '...Q', '.Q..'].map((r) => r.split(''));
+        return (
+          `<div class="prob-example-diagram" data-diagram-kind="n-queens">` +
+          `<div class="prob-diagram-pair">` +
+          `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Solution 1</span>${renderMatrixSvgCore(b1, { mode: 'queens', cellSize: 28, maxWidth: 150 })}</div>` +
+          `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Solution 2</span>${renderMatrixSvgCore(b2, { mode: 'queens', cellSize: 28, maxWidth: 150 })}</div>` +
+          `</div>` +
+          `<div class="prob-diagram-caption">Two distinct valid 4-Queens placements with no attacking rows, columns, or diagonals</div>` +
+          `</div>`
+        );
+      }
       let board = null;
       if (Array.isArray(parsedOut) && Array.isArray(parsedOut[0]) && parsedOut[0].length === N) {
         board = parsedOut[0].map((row) => String(row).split(''));
@@ -2573,7 +2756,16 @@
       );
     }
 
-    const grid = vars.matrix || vars.grid || vars.board || vars.obstacleGrid || vars.heights || vars.image;
+    const grid =
+      vars.matrix ||
+      vars.grid ||
+      vars.board ||
+      vars.obstacleGrid ||
+      vars.heights ||
+      vars.image ||
+      vars.rooms ||
+      vars.mat ||
+      (isMatrix2DVal(tcArgs?.[0]) ? tcArgs[0] : null);
     if (!isMatrix2DVal(grid)) return '';
 
     if (lcNum === 54) {
@@ -2585,8 +2777,53 @@
       );
     }
 
-    if ((lcNum === 48 || lcNum === 73 || lcNum === 733 || lcNum === 289) && isMatrix2DVal(parsedOut)) {
-      const mode = lcNum === 73 ? 'zeroes' : lcNum === 733 ? 'flood' : '';
+    if (lcNum === 130) {
+      const R = grid.length, C = grid[0].length;
+      const safe = new Set();
+      const q = [];
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          if ((r === 0 || r === R - 1 || c === 0 || c === C - 1) && String(grid[r][c]) === 'O') {
+            safe.add(`${r},${c}`);
+            q.push([r, c]);
+          }
+        }
+      }
+      while (q.length) {
+        const [r, c] = q.shift();
+        for (const [dr, dc] of [[0, 1], [1, 0], [0, -1], [-1, 0]]) {
+          const nr = r + dr, nc = c + dc;
+          const k = `${nr},${nc}`;
+          if (nr >= 0 && nr < R && nc >= 0 && nc < C && !safe.has(k) && String(grid[nr][nc]) === 'O') {
+            safe.add(k);
+            q.push([nr, nc]);
+          }
+        }
+      }
+      const captured = new Set();
+      const after = grid.map((row, r) =>
+        row.map((val, c) => {
+          if (String(val) === 'O' && !safe.has(`${r},${c}`)) {
+            captured.add(`${r},${c}`);
+            return 'X';
+          }
+          return val;
+        })
+      );
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="surrounded-regions">` +
+        `<div class="prob-diagram-pair">` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Before</span>${renderMatrixSvgCore(grid, { mode: 'surrounded', dangerSet: captured, cellSize: 28, maxWidth: 156 })}</div>` +
+        `<span class="prob-diagram-pair-arrow" aria-hidden="true">&#8594;</span>` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">After</span>${renderMatrixSvgCore(after, { mode: 'surrounded', cellSize: 28, maxWidth: 156 })}</div>` +
+        `</div>` +
+        `<div class="prob-diagram-caption">Red surrounded O cells are captured to X; border-connected green O cells remain safe</div>` +
+        `</div>`
+      );
+    }
+
+    if ((lcNum === 48 || lcNum === 73 || lcNum === 733 || lcNum === 289 || lcNum === 286 || lcNum === 542) && isMatrix2DVal(parsedOut)) {
+      const mode = lcNum === 73 ? 'zeroes' : lcNum === 733 ? 'flood' : lcNum === 286 ? 'walls-gates' : '';
       const accentVal = lcNum === 733 ? vars.color : undefined;
       const caption = lcNum === 48
         ? '90-degree clockwise in-place rotation'
@@ -2594,13 +2831,17 @@
         ? 'Rows and columns containing a 0 are set to 0'
         : lcNum === 733
         ? `Flood fill from (${vars.sr ?? 0}, ${vars.sc ?? 0}) to colour ${vars.color ?? 2}`
+        : lcNum === 286
+        ? 'Green = gate (0), dark = wall (-1), INF cells fill with shortest distance to nearest gate'
+        : lcNum === 542
+        ? 'Each cell stores its shortest distance to the nearest 0'
         : 'Next generation state update';
       return (
         `<div class="prob-example-diagram" data-diagram-kind="matrix-transform">` +
         `<div class="prob-diagram-pair">` +
-        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Before</span>${renderMatrixSvgCore(grid, { mode, cellSize: 30, maxWidth: 160 })}</div>` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Before</span>${renderMatrixSvgCore(grid, { mode, cellSize: 30, maxWidth: 165 })}</div>` +
         `<span class="prob-diagram-pair-arrow" aria-hidden="true">&#8594;</span>` +
-        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">After</span>${renderMatrixSvgCore(parsedOut, { mode, accentVal, cellSize: 30, maxWidth: 160 })}</div>` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">After</span>${renderMatrixSvgCore(parsedOut, { mode, accentVal, cellSize: 30, maxWidth: 165 })}</div>` +
         `</div>` +
         `<div class="prob-diagram-caption">${caption}</div>` +
         `</div>`
@@ -2621,19 +2862,163 @@
         }
       }
       const hi = new Set();
+      const pathCells = [];
       let r = R - 1, c = C - 1;
       hi.add(`${r},${c}`);
+      pathCells.push([r, c]);
       while (r > 0 || c > 0) {
         if (r === 0) c--;
         else if (c === 0) r--;
         else if (dp[r - 1][c] <= dp[r][c - 1]) r--;
         else c--;
         hi.add(`${r},${c}`);
+        pathCells.push([r, c]);
       }
+      pathCells.reverse();
       return (
         `<div class="prob-example-diagram" data-diagram-kind="min-path-grid">` +
-        renderMatrixSvgCore(grid, { highlightSet: hi, aria: 'Minimum Path Sum grid' }) +
+        renderMatrixSvgCore(grid, { highlightSet: hi, pathCells, aria: 'Minimum Path Sum grid' }) +
         `<div class="prob-diagram-caption">Highlighted path achieves minimum sum = ${dp[R - 1][C - 1]}</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 1631 || lcNum === 778) {
+      const { cost, path } = findMinimaxGridPath(grid, (r1, c1, r2, c2, isStart) => {
+        if (lcNum === 778) return Number(grid[r2][c2]) || 0;
+        if (isStart) return 0;
+        return Math.abs((Number(grid[r2][c2]) || 0) - (Number(grid[r1][c1]) || 0));
+      });
+      const hi = new Set(path.map(([r, c]) => `${r},${c}`));
+      const caption = lcNum === 1631
+        ? `Optimal path from top-left to bottom-right has minimum effort = ${cost}`
+        : `Optimal swim route from (0,0) to bottom-right completes at time t = ${cost}`;
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="minimax-path-grid">` +
+        renderMatrixSvgCore(grid, { highlightSet: hi, pathCells: path, aria: 'Optimal minimax grid path' }) +
+        `<div class="prob-diagram-caption">${caption}</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 221) {
+      const R = grid.length, C = grid[0].length;
+      const dp = Array.from({ length: R }, () => new Array(C).fill(0));
+      let bestSide = 0, bestR = 0, bestC = 0;
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          if (String(grid[r][c]) === '1') {
+            dp[r][c] = r === 0 || c === 0 ? 1 : Math.min(dp[r - 1][c], dp[r][c - 1], dp[r - 1][c - 1]) + 1;
+            if (dp[r][c] > bestSide) {
+              bestSide = dp[r][c];
+              bestR = r;
+              bestC = c;
+            }
+          }
+        }
+      }
+      const hi = new Set();
+      for (let r = bestR - bestSide + 1; r <= bestR; r++) {
+        for (let c = bestC - bestSide + 1; c <= bestC; c++) {
+          if (r >= 0 && c >= 0) hi.add(`${r},${c}`);
+        }
+      }
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="maximal-square">` +
+        renderMatrixSvgCore(grid, { highlightSet: hi, aria: `Maximal Square area ${bestSide * bestSide}` }) +
+        `<div class="prob-diagram-caption">Highlighted maximal square of 1s: ${bestSide} x ${bestSide} (area = ${bestSide * bestSide})</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 79 && typeof vars.word === 'string' && vars.word.length >= 2) {
+      const R = grid.length, C = grid[0].length, target = vars.word;
+      const used = Array.from({ length: R }, () => new Array(C).fill(false));
+      let matched = null;
+      const dfs = (r, c, idx, path) => {
+        if (matched) return;
+        if (String(grid[r][c]) !== target[idx]) return;
+        path.push([r, c]);
+        if (idx === target.length - 1) {
+          matched = path.slice();
+          return;
+        }
+        used[r][c] = true;
+        for (const [dr, dc] of [[0, 1], [1, 0], [0, -1], [-1, 0]]) {
+          const nr = r + dr, nc = c + dc;
+          if (nr >= 0 && nr < R && nc >= 0 && nc < C && !used[nr][nc]) dfs(nr, nc, idx + 1, path);
+        }
+        used[r][c] = false;
+        path.pop();
+      };
+      for (let r = 0; r < R && !matched; r++) {
+        for (let c = 0; c < C && !matched; c++) dfs(r, c, 0, []);
+      }
+      const hi = new Set((matched || []).map(([r, c]) => `${r},${c}`));
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="word-search">` +
+        renderMatrixSvgCore(grid, { highlightSet: hi, pathCells: matched || undefined, aria: `Word Search board for ${target}` }) +
+        `<div class="prob-diagram-caption">${matched ? `Highlighted adjacent path spells "${esc(target)}"` : `No adjacent cell path spells "${esc(target)}"`}</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 695) {
+      const R = grid.length, C = grid[0].length;
+      const seen = Array.from({ length: R }, () => new Array(C).fill(false));
+      let bestComp = [];
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          if (seen[r][c] || String(grid[r][c]) !== '1') continue;
+          const comp = [];
+          const q = [[r, c]];
+          seen[r][c] = true;
+          while (q.length) {
+            const [cr, cc] = q.shift();
+            comp.push([cr, cc]);
+            for (const [dr, dc] of [[0, 1], [1, 0], [0, -1], [-1, 0]]) {
+              const nr = cr + dr, nc = cc + dc;
+              if (nr >= 0 && nr < R && nc >= 0 && nc < C && !seen[nr][nc] && String(grid[nr][nc]) === '1') {
+                seen[nr][nc] = true;
+                q.push([nr, nc]);
+              }
+            }
+          }
+          if (comp.length > bestComp.length) bestComp = comp;
+        }
+      }
+      const hi = new Set(bestComp.map(([r, c]) => `${r},${c}`));
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="max-island">` +
+        renderMatrixSvgCore(grid, { mode: 'islands', highlightSet: hi, aria: `Max Area of Island grid with max area ${bestComp.length}` }) +
+        `<div class="prob-diagram-caption">Blue = largest connected island (area = ${bestComp.length}), green = other islands</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 909) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="snakes-ladders">` +
+        renderMatrixSvgCore(grid, { mode: 'snakes', cellSize: 42, maxWidth: 320, aria: 'Snakes and Ladders board' }) +
+        `<div class="prob-diagram-caption">Boustrophedon board 1..${grid.length * grid[0].length}: green arrows = ladders up, red dashed = snakes down</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 1368) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="direction-grid">` +
+        renderMatrixSvgCore(grid, { mode: 'directions', aria: 'Directional arrows grid' }) +
+        `<div class="prob-diagram-caption">Cell arrows show free directions (1 = right, 2 = left, 3 = down, 4 = up); changing an arrow costs 1</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 427) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="quad-tree">` +
+        renderMatrixSvgCore(grid, { mode: 'quad', aria: 'Quad Tree grid with quadrant crosshairs' }) +
+        `<div class="prob-diagram-caption">Dividers split the grid into topLeft, topRight, bottomLeft, and bottomRight quadrants</div>` +
         `</div>`
       );
     }
@@ -2653,7 +3038,7 @@
       );
     }
 
-    const mode = lcNum === 200 || lcNum === 695
+    const mode = lcNum === 200
       ? 'islands'
       : lcNum === 994
       ? 'oranges'
@@ -2752,6 +3137,29 @@
     return root;
   }
 
+  function buildBalancedBstLevelOrder(nums) {
+    if (!Array.isArray(nums) || !nums.length) return [];
+    function buildNode(l, r) {
+      if (l > r) return null;
+      const m = Math.floor((l + r) / 2);
+      return { val: nums[m], left: buildNode(l, m - 1), right: buildNode(m + 1, r) };
+    }
+    const root = buildNode(0, nums.length - 1);
+    const out = [];
+    const q = [root];
+    while (q.length) {
+      const cur = q.shift();
+      if (!cur) {
+        out.push(null);
+      } else {
+        out.push(cur.val);
+        q.push(cur.left, cur.right);
+      }
+    }
+    while (out.length && out[out.length - 1] === null) out.pop();
+    return out;
+  }
+
   function renderSingleTreeSvg(arr, opts = {}) {
     const root = buildLeetCodeTreeFromLevelOrder(arr);
     if (!root) return '';
@@ -2777,15 +3185,34 @@
     const stepX = Math.max(28, Math.min(44, Math.floor(280 / Math.max(1, nodes.length))));
     const stepY = 46;
     const padX = 24;
+    const extraRight = opts.rightSideView || opts.nextRightPointers ? 46 : 0;
     const padY = 22;
-    const W = Math.max(150, (nodes.length - 1) * stepX + padX * 2);
+    const W = Math.max(150, (nodes.length - 1) * stepX + padX * 2) + extraRight;
     const H = maxDepth * stepY + padY * 2 + 6;
     nodes.forEach((e) => {
       posById.set(e.node.id, { x: padX + e.slot * stepX, y: padY + e.depth * stepY });
     });
 
+    const byDepth = new Map();
+    nodes.forEach((e) => {
+      if (!byDepth.has(e.depth)) byDepth.set(e.depth, []);
+      byDepth.get(e.depth).push(e);
+    });
+    const rightMostIds = new Set();
+    if (opts.rightSideView) {
+      byDepth.forEach((row) => {
+        row.sort((a, b) => a.slot - b.slot);
+        rightMostIds.add(row[row.length - 1].node.id);
+      });
+    }
+
     const hiVals = opts.highlightVals || new Set();
     let edgesSvg = '';
+    if (opts.symmetryAxis && posById.has(root.id)) {
+      const rx = posById.get(root.id).x;
+      edgesSvg += `<line x1="${rx.toFixed(1)}" y1="6" x2="${rx.toFixed(1)}" y2="${H - 6}" stroke="var(--accent)" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.55"></line>`;
+    }
+
     edges.forEach(([a, b]) => {
       const p1 = posById.get(a.id);
       const p2 = posById.get(b.id);
@@ -2794,20 +3221,50 @@
       }
     });
 
+    if (opts.nextRightPointers) {
+      const mId = nextDiagId('prob-nr-arr');
+      edgesSvg += `<defs><marker id="${mId}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path></marker></defs>`;
+      byDepth.forEach((row) => {
+        row.sort((a, b) => a.slot - b.slot);
+        for (let i = 0; i < row.length; i++) {
+          const p1 = posById.get(row[i].node.id);
+          if (i < row.length - 1) {
+            const p2 = posById.get(row[i + 1].node.id);
+            edgesSvg += `<line x1="${(p1.x + 14).toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${(p2.x - 15).toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="var(--accent)" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#${mId})"></line>`;
+          } else {
+            const endX = Math.min(W - 18, p1.x + 34);
+            edgesSvg +=
+              `<line x1="${(p1.x + 14).toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${(endX - 6).toFixed(1)}" y2="${p1.y.toFixed(1)}" stroke="var(--accent)" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#${mId})"></line>` +
+              `<text x="${(endX + 6).toFixed(1)}" y="${(p1.y + 3.5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="650" fill="var(--fg-muted)" font-family="var(--font-mono)">#</text>`;
+          }
+        }
+      });
+    }
+
+    if (opts.rightSideView) {
+      const mId = nextDiagId('prob-rsv-arr');
+      edgesSvg += `<defs><marker id="${mId}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path></marker></defs>`;
+      byDepth.forEach((row) => {
+        const last = row[row.length - 1];
+        const pt = posById.get(last.node.id);
+        edgesSvg += `<line x1="${(W - 8).toFixed(1)}" y1="${pt.y.toFixed(1)}" x2="${(pt.x + 17).toFixed(1)}" y2="${pt.y.toFixed(1)}" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="3 2" marker-end="url(#${mId})"></line>`;
+      });
+    }
+
     let nodesSvg = '';
     nodes.forEach((e) => {
       const pt = posById.get(e.node.id);
-      const isHi = e.isGood || hiVals.has(e.node.val);
+      const isHi = e.isGood || hiVals.has(e.node.val) || rightMostIds.has(e.node.id);
       nodesSvg +=
         `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="13.5" fill="${isHi ? 'rgba(2, 132, 199, 0.20)' : 'var(--surface)'}" stroke="${isHi ? 'var(--accent)' : 'var(--fg-muted)'}" stroke-width="${isHi ? '2' : '1.4'}"></circle>` +
         `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="${isHi ? '700' : '600'}" fill="${isHi ? 'var(--accent)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(e.node.val)}</text>`;
     });
 
-    const maxW = Math.min(W, opts.maxWidth || 340);
+    const maxW = Math.min(W, opts.maxWidth || 360);
     return `<svg class="prob-diagram-svg" style="max-width:${maxW}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.aria || 'Binary tree diagram')}">${edgesSvg}${nodesSvg}</svg>`;
   }
 
-  function renderTreeDiagramHtml(lcNum, vars, parsedOut) {
+  function renderTreeDiagramHtml(lcNum, vars, parsedOut, tcArgs) {
     if (lcNum === 100 && Array.isArray(vars.p) && Array.isArray(vars.q)) {
       return (
         `<div class="prob-example-diagram" data-diagram-kind="tree-pair">` +
@@ -2828,7 +3285,37 @@
         `</div>`
       );
     }
-    const rootArr = vars.root;
+
+    if ((lcNum === 105 || lcNum === 106) && Array.isArray(parsedOut) && parsedOut.length && parsedOut.length <= 31) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="tree-construct">` +
+        renderSingleTreeSvg(parsedOut, { aria: 'Constructed binary tree diagram' }) +
+        `<div class="prob-diagram-caption">${lcNum === 105 ? 'Reconstructed binary tree from preorder and inorder traversals' : 'Reconstructed binary tree from inorder and postorder traversals'}</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 108 && Array.isArray(vars.nums) && vars.nums.length >= 2 && vars.nums.length <= 15) {
+      const bstArr = buildBalancedBstLevelOrder(vars.nums);
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="tree-bst">` +
+        renderSingleTreeSvg(bstArr, { aria: 'Height-balanced BST constructed from sorted array' }) +
+        `<div class="prob-diagram-caption">Height-balanced BST constructed by picking middle elements as roots</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 173 && Array.isArray(tcArgs?.[1]?.[0]?.[0])) {
+      const bstArr = tcArgs[1][0][0];
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="tree-bst">` +
+        renderSingleTreeSvg(bstArr, { aria: 'Binary Search Tree Iterator structure' }) +
+        `<div class="prob-diagram-caption">BST iterated in ascending in-order sequence</div>` +
+        `</div>`
+      );
+    }
+
+    const rootArr = vars.root || (Array.isArray(tcArgs?.[0]) && (lcNum === 199 || lcNum === 101 || lcNum === 104 || lcNum === 114 || lcNum === 117) ? tcArgs[0] : null);
     if (!Array.isArray(rootArr) || !rootArr.length || rootArr.length > 31) return '';
 
     if (lcNum === 226 && Array.isArray(parsedOut) && parsedOut.length) {
@@ -2843,22 +3330,122 @@
       );
     }
 
+    if (lcNum === 114) {
+      const rootNode = buildLeetCodeTreeFromLevelOrder(rootArr);
+      const flatVals = [];
+      (function pre(node) {
+        if (!node) return;
+        flatVals.push(node.val);
+        pre(node.left);
+        pre(node.right);
+      })(rootNode);
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="tree-flatten">` +
+        `<div style="display:flex; flex-direction:column; gap:6px; align-items:center;">` +
+        `<span class="prob-diagram-pair-label">Original Binary Tree</span>${renderSingleTreeSvg(rootArr, { maxWidth: 240 })}` +
+        `<span class="prob-diagram-pair-label">Flattened Right-Pointer Linked List (Pre-order)</span>${renderSingleLinkedListSvg(flatVals)}` +
+        `</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 117) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="tree-next-right">` +
+        renderSingleTreeSvg(rootArr, { nextRightPointers: true, aria: 'Binary tree with next-right pointers populated' }) +
+        `<div class="prob-diagram-caption">Dashed blue arrows show populated next-right pointers across each level (ending in # / null)</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 199) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="tree-right-view">` +
+        renderSingleTreeSvg(rootArr, { rightSideView: true, aria: 'Binary Tree Right Side View' }) +
+        `<div class="prob-diagram-caption">Blue highlighted nodes are visible when viewing the tree from the right side</div>` +
+        `</div>`
+      );
+    }
+
     const highlightVals = new Set();
     if ((lcNum === 235 || lcNum === 236) && vars.p !== undefined && vars.q !== undefined) {
       highlightVals.add(vars.p);
       highlightVals.add(vars.q);
     }
     const markGood = lcNum === 1448;
+    const symmetryAxis = lcNum === 101;
     const caption = markGood
       ? 'Highlighted nodes are good nodes (no ancestor has a greater value)'
+      : symmetryAxis
+      ? 'Dashed centre line marks the vertical mirror axis'
       : highlightVals.size
       ? `Highlighted target nodes: p = ${vars.p}, q = ${vars.q}`
       : '';
 
     return (
       `<div class="prob-example-diagram" data-diagram-kind="tree">` +
-      renderSingleTreeSvg(rootArr, { highlightVals, markGood, aria: 'Binary tree example diagram' }) +
+      renderSingleTreeSvg(rootArr, { highlightVals, markGood, symmetryAxis, aria: 'Binary tree example diagram' }) +
       (caption ? `<div class="prob-diagram-caption">${esc(caption)}</div>` : '') +
+      `</div>`
+    );
+  }
+
+  function renderRandomPointerListSvg(pairs) {
+    if (!Array.isArray(pairs) || !pairs.length || pairs.length > 8) return '';
+    const n = pairs.length;
+    const boxW = 40;
+    const boxH = 26;
+    const gap = 24;
+    const padX = 16;
+    const topSpace = 44;
+    const y = topSpace;
+    const midY = y + boxH / 2;
+    const W = padX * 2 + n * boxW + (n - 1) * gap + 44;
+    const H = topSpace + boxH + 30;
+    const nextId = nextDiagId('prob-rnd-next');
+    const arcId = nextDiagId('prob-rnd-arc');
+    let svg =
+      `<defs>` +
+      `<marker id="${nextId}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--fg-muted)"></path></marker>` +
+      `<marker id="${arcId}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path></marker>` +
+      `</defs>`;
+
+    for (let i = 0; i < n; i++) {
+      const [val, rndIdx] = Array.isArray(pairs[i]) ? pairs[i] : [pairs[i], null];
+      const x = padX + i * (boxW + gap);
+      const cx = x + boxW / 2;
+      svg +=
+        `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="var(--surface-2)" stroke="var(--border-col)" stroke-width="1.2"></rect>` +
+        `<text x="${cx}" y="${midY + 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--fg)" font-family="var(--font-mono)">${esc(val)}</text>` +
+        `<text x="${cx}" y="${y + boxH + 14}" text-anchor="middle" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">idx ${i}</text>`;
+      if (i < n - 1) {
+        svg += `<line x1="${x + boxW}" y1="${midY}" x2="${x + boxW + gap - 2}" y2="${midY}" stroke="var(--fg-muted)" stroke-width="1.3" marker-end="url(#${nextId})"></line>`;
+      }
+      if (Number.isInteger(rndIdx) && rndIdx >= 0 && rndIdx < n) {
+        const tx = padX + rndIdx * (boxW + gap) + boxW / 2;
+        if (rndIdx === i) {
+          svg += `<path d="M ${cx - 8} ${y} C ${cx - 16} ${y - 24}, ${cx + 16} ${y - 24}, ${cx + 8} ${y - 2}" fill="none" stroke="var(--accent)" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#${arcId})"></path>`;
+        } else {
+          const span = Math.abs(rndIdx - i);
+          const peakY = Math.max(8, y - 14 - span * 6);
+          const ctrlX = (cx + tx) / 2;
+          svg += `<path d="M ${cx} ${y} Q ${ctrlX.toFixed(1)} ${peakY.toFixed(1)}, ${tx} ${y - 2}" fill="none" stroke="var(--accent)" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#${arcId})"></path>`;
+        }
+      } else {
+        svg +=
+          `<line x1="${cx}" y1="${y}" x2="${cx}" y2="${y - 12}" stroke="var(--fg-muted)" stroke-width="1" stroke-dasharray="2 2"></line>` +
+          `<text x="${cx}" y="${y - 15}" text-anchor="middle" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">null</text>`;
+      }
+    }
+    const lastX = padX + (n - 1) * (boxW + gap) + boxW;
+    svg +=
+      `<line x1="${lastX}" y1="${midY}" x2="${lastX + 14}" y2="${midY}" stroke="var(--fg-muted)" stroke-width="1.2" marker-end="url(#${nextId})"></line>` +
+      `<text x="${lastX + 28}" y="${midY + 3.5}" text-anchor="middle" font-size="10" fill="var(--fg-muted)" font-family="var(--font-mono)">null</text>`;
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="linked-list-random">` +
+      `<svg class="prob-diagram-svg" style="max-width:${Math.min(W, 400)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Linked list with random pointers">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Solid arrows = next pointers, dashed blue arcs = random pointers</div>` +
       `</div>`
     );
   }
@@ -2877,7 +3464,7 @@
     const H = hasCycle ? 80 : 54;
     const y = padY;
     const midY = y + boxH / 2;
-    const markerId = `prob-ll-arr-${Math.abs(opts.uid || 1)}`;
+    const markerId = nextDiagId('prob-ll-arr');
 
     let svg =
       `<defs><marker id="${markerId}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--fg-muted)"></path></marker></defs>`;
@@ -2919,22 +3506,54 @@
   }
 
   function renderLinkedListDiagramHtml(lcNum, vars, parsedOut) {
+    if (lcNum === 2 && Array.isArray(vars.l1) && Array.isArray(vars.l2)) {
+      const n1 = vars.l1.slice().reverse().join('');
+      const n2 = vars.l2.slice().reverse().join('');
+      const ns = Array.isArray(parsedOut) ? parsedOut.slice().reverse().join('') : '';
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="linked-list-add">` +
+        `<div style="display:flex; flex-direction:column; gap:3px; align-items:center;">` +
+        `<div class="prob-diagram-pair-label">l1 (reverse digits)</div>${renderSingleLinkedListSvg(vars.l1)}` +
+        `<div class="prob-diagram-pair-label">+ l2 (reverse digits)</div>${renderSingleLinkedListSvg(vars.l2)}` +
+        (Array.isArray(parsedOut) && parsedOut.length ? `<div class="prob-diagram-pair-label">= Sum</div>${renderSingleLinkedListSvg(parsedOut)}` : '') +
+        `</div>` +
+        (ns ? `<div class="prob-diagram-caption">${esc(n1)} + ${esc(n2)} = ${esc(ns)} (stored least-significant digit first)</div>` : '') +
+        `</div>`
+      );
+    }
+    if (lcNum === 23 && Array.isArray(vars.lists) && vars.lists.length) {
+      const nonEmpty = vars.lists.filter((l) => Array.isArray(l) && l.length);
+      if (!nonEmpty.length || nonEmpty.length > 5) return '';
+      const rowsHtml = nonEmpty
+        .map((l, idx) => `<div class="prob-diagram-pair-label">List ${idx + 1}</div>${renderSingleLinkedListSvg(l)}`)
+        .join('');
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="linked-list-merge-k">` +
+        `<div style="display:flex; flex-direction:column; gap:3px; align-items:center;">` +
+        rowsHtml +
+        (Array.isArray(parsedOut) && parsedOut.length ? `<div class="prob-diagram-pair-label">Merged Output</div>${renderSingleLinkedListSvg(parsedOut)}` : '') +
+        `</div></div>`
+      );
+    }
     if (lcNum === 21 && Array.isArray(vars.list1) && Array.isArray(vars.list2)) {
       return (
         `<div class="prob-example-diagram" data-diagram-kind="linked-list-merge">` +
         `<div style="display:flex; flex-direction:column; gap:4px; align-items:center;">` +
-        `<div class="prob-diagram-pair-label">list1</div>${renderSingleLinkedListSvg(vars.list1, { uid: 211 })}` +
-        `<div class="prob-diagram-pair-label">list2</div>${renderSingleLinkedListSvg(vars.list2, { uid: 212 })}` +
-        (Array.isArray(parsedOut) && parsedOut.length ? `<div class="prob-diagram-pair-label">Merged</div>${renderSingleLinkedListSvg(parsedOut, { uid: 213 })}` : '') +
+        `<div class="prob-diagram-pair-label">list1</div>${renderSingleLinkedListSvg(vars.list1)}` +
+        `<div class="prob-diagram-pair-label">list2</div>${renderSingleLinkedListSvg(vars.list2)}` +
+        (Array.isArray(parsedOut) && parsedOut.length ? `<div class="prob-diagram-pair-label">Merged</div>${renderSingleLinkedListSvg(parsedOut)}` : '') +
         `</div></div>`
       );
+    }
+    if (lcNum === 138 && Array.isArray(vars.head) && vars.head.length && Array.isArray(vars.head[0])) {
+      return renderRandomPointerListSvg(vars.head);
     }
     const head = vars.head || vars.l1;
     if (!Array.isArray(head) || !head.length || head.length > 12) return '';
     if (lcNum === 141 && Number.isInteger(vars.pos)) {
       return (
         `<div class="prob-example-diagram" data-diagram-kind="linked-list-cycle">` +
-        renderSingleLinkedListSvg(head, { cyclePos: vars.pos, uid: 141 }) +
+        renderSingleLinkedListSvg(head, { cyclePos: vars.pos }) +
         `<div class="prob-diagram-caption">${vars.pos >= 0 ? `Tail loops back to node index ${vars.pos} (value ${head[vars.pos]})` : 'No cycle (tail points to null)'}</div>` +
         `</div>`
       );
@@ -2943,7 +3562,7 @@
       const remIdx = head.length - vars.n;
       return (
         `<div class="prob-example-diagram" data-diagram-kind="linked-list-remove">` +
-        renderSingleLinkedListSvg(head, { removeIdx: remIdx, uid: 19 }) +
+        renderSingleLinkedListSvg(head, { removeIdx: remIdx }) +
         `<div class="prob-diagram-caption">Highlighted node (value ${head[remIdx]}) is removed (${vars.n} from end)</div>` +
         `</div>`
       );
@@ -2952,14 +3571,14 @@
       return (
         `<div class="prob-example-diagram" data-diagram-kind="linked-list-transform">` +
         `<div style="display:flex; flex-direction:column; gap:4px; align-items:center;">` +
-        `<div class="prob-diagram-pair-label">Before</div>${renderSingleLinkedListSvg(head, { uid: lcNum * 10 + 1 })}` +
-        `<div class="prob-diagram-pair-label">After</div>${renderSingleLinkedListSvg(parsedOut, { uid: lcNum * 10 + 2 })}` +
+        `<div class="prob-diagram-pair-label">Before</div>${renderSingleLinkedListSvg(head)}` +
+        `<div class="prob-diagram-pair-label">After</div>${renderSingleLinkedListSvg(parsedOut)}` +
         `</div></div>`
       );
     }
     return (
       `<div class="prob-example-diagram" data-diagram-kind="linked-list">` +
-      renderSingleLinkedListSvg(head, { uid: lcNum || 1 }) +
+      renderSingleLinkedListSvg(head) +
       `</div>`
     );
   }
@@ -3087,7 +3706,739 @@
     );
   }
 
-  function renderGraphDiagramHtml(lcNum, vars) {
+  function renderSkylineSvg(buildings, outKeypoints) {
+    if (!Array.isArray(buildings) || !buildings.length || buildings.length > 10) return '';
+    if (!buildings.every((b) => Array.isArray(b) && b.length === 3 && b.every((x) => typeof x === 'number'))) return '';
+    const minX = Math.min(0, ...buildings.map((b) => b[0]));
+    const maxX = Math.max(1, ...buildings.map((b) => b[1]));
+    const maxH = Math.max(1, ...buildings.map((b) => b[2]));
+    const spanX = Math.max(1, maxX - minX);
+    const W = 388, H = 186, padL = 34, padR = 18, padT = 18, padB = 28;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const xOf = (v) => padL + ((v - minX) / spanX) * plotW;
+    const yOf = (v) => padT + plotH - (v / maxH) * plotH;
+    const baseY = yOf(0);
+
+    // Compute exact skyline keypoints from buildings
+    const xs = Array.from(new Set(buildings.flatMap((b) => [b[0], b[1]]))).sort((a, b) => a - b);
+    const kps = [];
+    let prevH = 0;
+    for (const x of xs) {
+      let h = 0;
+      for (const [l, r, bh] of buildings) {
+        if (l <= x && x < r) h = Math.max(h, bh);
+      }
+      if (h !== prevH) {
+        kps.push([x, h]);
+        prevH = h;
+      }
+    }
+    const useKps = Array.isArray(outKeypoints) && outKeypoints.length && outKeypoints.every((k) => Array.isArray(k) && k.length === 2)
+      ? outKeypoints
+      : kps;
+
+    const palette = [
+      ['rgba(2, 132, 199, 0.16)', 'var(--accent)'],
+      ['rgba(21, 128, 61, 0.16)', 'var(--success)'],
+      ['rgba(124, 58, 237, 0.16)', 'var(--violet, #7c3aed)'],
+      ['rgba(217, 119, 6, 0.16)', 'var(--warn, #d97706)'],
+      ['rgba(220, 38, 38, 0.12)', 'var(--danger, #dc2626)'],
+    ];
+    let svg = '';
+    const yTicks = Array.from(new Set([0, Math.round(maxH / 2), maxH]));
+    yTicks.forEach((t) => {
+      const y = yOf(t);
+      svg +=
+        `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border-col)" stroke-width="0.9" opacity="0.6"></line>` +
+        `<text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${t}</text>`;
+    });
+
+    buildings.forEach(([l, r, h], idx) => {
+      const [fill, stroke] = palette[idx % palette.length];
+      const bx = xOf(l), bw = Math.max(2, xOf(r) - bx), by = yOf(h), bh = baseY - by;
+      svg += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="1" stroke-opacity="0.55" rx="1.5"></rect>`;
+    });
+
+    if (useKps.length) {
+      let d = `M ${xOf(useKps[0][0]).toFixed(1)} ${baseY.toFixed(1)} L ${xOf(useKps[0][0]).toFixed(1)} ${yOf(useKps[0][1]).toFixed(1)}`;
+      for (let i = 1; i < useKps.length; i++) {
+        const px = xOf(useKps[i][0]).toFixed(1);
+        const prevY = yOf(useKps[i - 1][1]).toFixed(1);
+        const curY = yOf(useKps[i][1]).toFixed(1);
+        d += ` L ${px} ${prevY} L ${px} ${curY}`;
+      }
+      svg += `<path d="${d}" fill="none" stroke="var(--danger, #dc2626)" stroke-width="2.4" stroke-linejoin="round"></path>`;
+      useKps.forEach(([kx, ky]) => {
+        svg += `<circle cx="${xOf(kx).toFixed(1)}" cy="${yOf(ky).toFixed(1)}" r="3.2" fill="var(--danger, #dc2626)" stroke="var(--surface)" stroke-width="1.2"></circle>`;
+      });
+    }
+
+    svg +=
+      `<line x1="${padL}" y1="${padT - 4}" x2="${padL}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.2"></line>` +
+      `<line x1="${padL}" y1="${baseY.toFixed(1)}" x2="${W - padR + 4}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.2"></line>`;
+    const xTicks = Array.from(new Set([minX, Math.round((minX + maxX) / 2), maxX]));
+    xTicks.forEach((t) => {
+      svg += `<text x="${xOf(t).toFixed(1)}" y="${(baseY + 14).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${t}</text>`;
+    });
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="skyline">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="The Skyline Problem buildings and contour keypoints">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Shaded boxes = buildings, red stepped line and dots = ${useKps.length} skyline key points</div>` +
+      `</div>`
+    );
+  }
+
+  function renderFallingSquaresSvg(positions) {
+    if (!Array.isArray(positions) || !positions.length || positions.length > 8) return '';
+    if (!positions.every((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'number')) return '';
+    const placed = [];
+    const maxHeights = [];
+    let bestH = 0;
+    for (const [l, side] of positions) {
+      const r = l + side;
+      let base = 0;
+      for (const sq of placed) {
+        if (Math.max(l, sq.l) < Math.min(r, sq.r)) {
+          base = Math.max(base, sq.top);
+        }
+      }
+      const top = base + side;
+      placed.push({ l, r, base, top, side });
+      bestH = Math.max(bestH, top);
+      maxHeights.push(bestH);
+    }
+    const minX = Math.min(0, ...placed.map((s) => s.l));
+    const maxX = Math.max(1, ...placed.map((s) => s.r));
+    const maxY = Math.max(1, bestH);
+    const W = 350, H = 176, padL = 34, padR = 18, padT = 18, padB = 28;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const scale = Math.min(plotW / Math.max(1, maxX - minX), plotH / maxY);
+    const xOf = (v) => padL + (v - minX) * scale;
+    const yOf = (v) => padT + plotH - v * scale;
+    const baseY = yOf(0);
+    const palette = [
+      ['rgba(2, 132, 199, 0.22)', 'var(--accent)'],
+      ['rgba(21, 128, 61, 0.22)', 'var(--success)'],
+      ['rgba(217, 119, 6, 0.22)', 'var(--warn, #d97706)'],
+      ['rgba(124, 58, 237, 0.22)', 'var(--violet, #7c3aed)'],
+    ];
+    let svg = '';
+    const yTicks = Array.from(new Set([0, Math.round(maxY / 2), maxY]));
+    yTicks.forEach((t) => {
+      const y = yOf(t);
+      svg +=
+        `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border-col)" stroke-width="0.9" opacity="0.6"></line>` +
+        `<text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${t}</text>`;
+    });
+    placed.forEach((sq, idx) => {
+      const [fill, stroke] = palette[idx % palette.length];
+      const x = xOf(sq.l), w = Math.max(6, xOf(sq.r) - x), y = yOf(sq.top), h = Math.max(6, yOf(sq.base) - y);
+      svg +=
+        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="1.6" rx="2"></rect>` +
+        `<text x="${(x + w / 2).toFixed(1)}" y="${(y + h / 2 + 3.5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="${stroke}" font-family="var(--font-mono)">#${idx + 1}</text>`;
+    });
+    svg +=
+      `<line x1="${padL}" y1="${padT - 4}" x2="${padL}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.2"></line>` +
+      `<line x1="${padL}" y1="${baseY.toFixed(1)}" x2="${W - padR}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.2"></line>`;
+    const xTicks = Array.from(new Set(placed.flatMap((s) => [s.l, s.r]))).sort((a, b) => a - b);
+    xTicks.slice(0, 8).forEach((t) => {
+      svg += `<text x="${xOf(t).toFixed(1)}" y="${(baseY + 14).toFixed(1)}" text-anchor="middle" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">${t}</text>`;
+    });
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="falling-squares">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Falling squares stacked heights ${maxHeights.join(', ')}">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Drop sequence #1..#${placed.length}: running max heights = [${maxHeights.join(', ')}]</div>` +
+      `</div>`
+    );
+  }
+
+  function computeConvexHullPoints(pts) {
+    const uniq = Array.from(new Map(pts.map((p) => [`${p[0]},${p[1]}`, p])).values())
+      .sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+    if (uniq.length <= 2) return uniq;
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [];
+    for (const p of uniq) {
+      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) < 0) lower.pop();
+      lower.push(p);
+    }
+    const upper = [];
+    for (let i = uniq.length - 1; i >= 0; i--) {
+      const p = uniq[i];
+      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) < 0) upper.pop();
+      upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    return lower.concat(upper);
+  }
+
+  function renderCoordinatePlaneSvg(lcNum, vars, tcArgs) {
+    let pts = [];
+    let queryPt = null;
+    let squarePolys = [];
+    if (lcNum === 2013 && Array.isArray(tcArgs) && Array.isArray(tcArgs[0]) && Array.isArray(tcArgs[1])) {
+      const ops = tcArgs[0];
+      const args = tcArgs[1];
+      const freq = new Map();
+      for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        const a = args[i]?.[0];
+        if (!Array.isArray(a) || a.length !== 2) continue;
+        if (op === 'add') {
+          const k = `${a[0]},${a[1]}`;
+          if (!freq.has(k)) pts.push(a);
+          freq.set(k, (freq.get(k) || 0) + 1);
+        } else if (op === 'count' && !squarePolys.length) {
+          // Find first query that forms at least one axis-aligned square
+          const found = [];
+          for (const p of pts) {
+            const dx = Math.abs(p[0] - a[0]);
+            const dy = Math.abs(p[1] - a[1]);
+            if (dx > 0 && dx === dy && freq.has(`${a[0]},${p[1]}`) && freq.has(`${p[0]},${a[1]}`)) {
+              found.push([a, [a[0], p[1]], p, [p[0], a[1]]]);
+            }
+          }
+          if (found.length) {
+            queryPt = a;
+            squarePolys = found;
+          }
+        }
+      }
+      if (!pts.length) return '';
+    } else {
+      pts = vars.points || vars.trees || (Array.isArray(tcArgs?.[0]) ? tcArgs[0] : []);
+      if (!Array.isArray(pts) || pts.length < 2 || pts.length > 16) return '';
+      if (!pts.every((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'number')) return '';
+    }
+
+    const allPts = queryPt ? [...pts, queryPt] : [...pts];
+    if (lcNum === 973) allPts.push([0, 0]);
+    const xs = allPts.map((p) => p[0]);
+    const ys = allPts.map((p) => p[1]);
+    let minX = Math.min(...xs), maxX = Math.max(...xs);
+    let minY = Math.min(...ys), maxY = Math.max(...ys);
+    if (minX === maxX) { minX -= 1; maxX += 1; }
+    if (minY === maxY) { minY -= 1; maxY += 1; }
+    const padXSpan = (maxX - minX) * 0.14;
+    const padYSpan = (maxY - minY) * 0.18;
+    minX -= padXSpan; maxX += padXSpan;
+    minY -= padYSpan; maxY += padYSpan;
+
+    const W = 360, H = 198, pad = 38;
+    const sx = (v) => pad + ((v - minX) / Math.max(1e-6, maxX - minX)) * (W - pad * 2);
+    const sy = (v) => H - pad - ((v - minY) / Math.max(1e-6, maxY - minY)) * (H - pad * 2);
+
+    let svg = '';
+    // Draw axes if 0 is within range
+    if (minX <= 0 && maxX >= 0) {
+      svg += `<line x1="${sx(0).toFixed(1)}" y1="${pad - 6}" x2="${sx(0).toFixed(1)}" y2="${H - pad + 6}" stroke="var(--border-col)" stroke-width="1.3"></line>`;
+    }
+    if (minY <= 0 && maxY >= 0) {
+      svg += `<line x1="${pad - 6}" y1="${sy(0).toFixed(1)}" x2="${W - pad + 6}" y2="${sy(0).toFixed(1)}" stroke="var(--border-col)" stroke-width="1.3"></line>`;
+    }
+
+    const hiSet = new Set();
+    let caption = '';
+
+    if (lcNum === 149) {
+      let bestLine = [];
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const [x1, y1] = pts[i], [x2, y2] = pts[j];
+          const group = [];
+          for (let k = 0; k < pts.length; k++) {
+            const [x3, y3] = pts[k];
+            if ((y2 - y1) * (x3 - x1) === (y3 - y1) * (x2 - x1)) group.push(pts[k]);
+          }
+          if (group.length > bestLine.length) bestLine = group;
+        }
+      }
+      bestLine.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+      bestLine.forEach((p) => hiSet.add(`${p[0]},${p[1]}`));
+      if (bestLine.length >= 2) {
+        const a = bestLine[0], b = bestLine[bestLine.length - 1];
+        svg += `<line x1="${sx(a[0]).toFixed(1)}" y1="${sy(a[1]).toFixed(1)}" x2="${sx(b[0]).toFixed(1)}" y2="${sy(b[1]).toFixed(1)}" stroke="var(--accent)" stroke-width="2.2" stroke-opacity="0.82"></line>`;
+      }
+      caption = `Blue line connects the ${bestLine.length} collinear points on the same straight line`;
+    } else if (lcNum === 587) {
+      const hull = computeConvexHullPoints(pts);
+      hull.forEach((p) => hiSet.add(`${p[0]},${p[1]}`));
+      if (hull.length >= 2) {
+        const polyPts = hull.map((p) => `${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(' ');
+        svg += `<polygon points="${polyPts}" fill="rgba(21, 128, 61, 0.14)" stroke="var(--success)" stroke-width="2" stroke-linejoin="round"></polygon>`;
+      }
+      caption = `Green perimeter fence encloses all ${pts.length} trees (${hull.length} boundary trees on the convex hull)`;
+    } else if (lcNum === 973) {
+      const k = Number.isInteger(vars.k) ? vars.k : 1;
+      const ranked = pts.map((p) => ({ p, d2: p[0] * p[0] + p[1] * p[1] })).sort((a, b) => a.d2 - b.d2);
+      ranked.slice(0, k).forEach((item) => hiSet.add(`${item.p[0]},${item.p[1]}`));
+      const ox = sx(0), oy = sy(0);
+      ranked.forEach(({ p, d2 }) => {
+        const isHi = hiSet.has(`${p[0]},${p[1]}`);
+        const px = sx(p[0]), py = sy(p[1]);
+        svg +=
+          `<line x1="${ox.toFixed(1)}" y1="${oy.toFixed(1)}" x2="${px.toFixed(1)}" y2="${py.toFixed(1)}" stroke="${isHi ? 'var(--accent)' : 'var(--fg-muted)'}" stroke-width="${isHi ? '1.8' : '1.1'}" stroke-dasharray="3 2"></line>` +
+          `<text x="${((ox + px) / 2).toFixed(1)}" y="${((oy + py) / 2 - 4).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="${isHi ? '700' : '500'}" fill="${isHi ? 'var(--accent)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">\u221A${d2}</text>`;
+      });
+      svg +=
+        `<circle cx="${ox.toFixed(1)}" cy="${oy.toFixed(1)}" r="3.5" fill="var(--fg-muted)"></circle>` +
+        `<text x="${(ox + 16).toFixed(1)}" y="${(oy + 12).toFixed(1)}" text-anchor="middle" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">(0,0)</text>`;
+      caption = `Blue highlighted point${k > 1 ? 's are' : ' is'} the ${k} closest to origin (0, 0) by Euclidean distance`;
+    } else if (lcNum === 2013) {
+      squarePolys.forEach((sq) => {
+        const poly = sq.map((p) => `${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(' ');
+        svg += `<polygon points="${poly}" fill="rgba(2, 132, 199, 0.14)" stroke="var(--accent)" stroke-width="1.8" stroke-dasharray="4 2"></polygon>`;
+      });
+      if (queryPt) {
+        const qx = sx(queryPt[0]), qy = sy(queryPt[1]);
+        svg +=
+          `<circle cx="${qx.toFixed(1)}" cy="${qy.toFixed(1)}" r="5" fill="var(--danger, #dc2626)" stroke="var(--surface)" stroke-width="1.3"></circle>` +
+          `<text x="${qx.toFixed(1)}" y="${(qy - 8).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">query (${queryPt[0]},${queryPt[1]})</text>`;
+      }
+      caption = 'Blue dashed polygon shows axis-aligned square formed with the red query point';
+    }
+
+    pts.forEach((p) => {
+      const cx = sx(p[0]), cy = sy(p[1]);
+      const isHi = hiSet.has(`${p[0]},${p[1]}`);
+      const col = lcNum === 587 && isHi ? 'var(--success)' : isHi ? 'var(--accent)' : 'var(--fg)';
+      svg +=
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isHi ? 4.8 : 3.8}" fill="${col}" stroke="var(--surface)" stroke-width="1.2"></circle>` +
+        `<text x="${cx.toFixed(1)}" y="${(cy - 8).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="${isHi ? '650' : '500'}" fill="${isHi ? col : 'var(--fg-secondary)'}" font-family="var(--font-mono)">(${p[0]},${p[1]})</text>`;
+    });
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="coord-plane">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="2D coordinate plane diagram">${svg}</svg>` +
+      `<div class="prob-diagram-caption">${esc(caption)}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderPhoneKeypadSvg(digits) {
+    const keys = [
+      ['1', ''], ['2', 'abc'], ['3', 'def'],
+      ['4', 'ghi'], ['5', 'jkl'], ['6', 'mno'],
+      ['7', 'pqrs'], ['8', 'tuv'], ['9', 'wxyz'],
+    ];
+    const active = new Set(String(digits || '').split(''));
+    const cellW = 66, cellH = 40, gap = 8, pad = 12;
+    const W = pad * 2 + 3 * cellW + 2 * gap;
+    const H = pad * 2 + 3 * cellH + 2 * gap;
+    let svg = '';
+    keys.forEach(([num, letters], idx) => {
+      const r = Math.floor(idx / 3), c = idx % 3;
+      const x = pad + c * (cellW + gap), y = pad + r * (cellH + gap);
+      const isOn = active.has(num);
+      svg +=
+        `<rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="8" fill="${isOn ? 'rgba(2, 132, 199, 0.20)' : 'var(--surface-2)'}" stroke="${isOn ? 'var(--accent)' : 'var(--border-col)'}" stroke-width="${isOn ? '1.8' : '1.1'}"></rect>` +
+        `<text x="${x + cellW / 2}" y="${y + 17}" text-anchor="middle" font-size="13" font-weight="700" fill="${isOn ? 'var(--accent)' : 'var(--fg)'}" font-family="var(--font-mono)">${num}</text>` +
+        `<text x="${x + cellW / 2}" y="${y + 32}" text-anchor="middle" font-size="9.5" font-weight="${isOn ? '650' : '500'}" fill="${isOn ? 'var(--accent)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${letters || '\u00A0'}</text>`;
+    });
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="phone-keypad">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Telephone keypad highlighting digits ${esc(digits)}">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Telephone digit-to-letter mapping${digits ? ` (pressed: "${esc(digits)}")` : ''}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderZigzagSvg(str, numRows) {
+    if (typeof str !== 'string' || !str.length || str.length > 24 || !Number.isInteger(numRows) || numRows < 2 || numRows > 6) return '';
+    const coords = [];
+    let r = 0, c = 0, down = true;
+    for (let i = 0; i < str.length; i++) {
+      coords.push({ ch: str[i], r, c });
+      if (down) {
+        if (r === numRows - 1) { down = false; r--; c++; }
+        else r++;
+      } else {
+        if (r === 0) { down = true; r++; }
+        else { r--; c++; }
+      }
+    }
+    const maxC = Math.max(...coords.map((p) => p.c));
+    const cell = 28, padX = 16, padY = 14;
+    const W = padX * 2 + (maxC + 1) * cell;
+    const H = padY * 2 + numRows * cell;
+    const pathD = coords.map((p, i) => `${i === 0 ? 'M' : 'L'} ${(padX + p.c * cell + cell / 2).toFixed(1)} ${(padY + p.r * cell + cell / 2).toFixed(1)}`).join(' ');
+    let svg = `<path d="${pathD}" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-opacity="0.35" stroke-linejoin="round"></path>`;
+    coords.forEach((p) => {
+      const x = padX + p.c * cell + 3;
+      const y = padY + p.r * cell + 3;
+      svg +=
+        `<rect x="${x}" y="${y}" width="${cell - 6}" height="${cell - 6}" rx="5" fill="var(--surface-2)" stroke="var(--border-col)" stroke-width="1.1"></rect>` +
+        `<text x="${x + (cell - 6) / 2}" y="${y + (cell - 6) / 2 + 4}" text-anchor="middle" font-size="11.5" font-weight="650" fill="var(--fg)" font-family="var(--font-mono)">${esc(p.ch)}</text>`;
+    });
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="zigzag">` +
+      `<svg class="prob-diagram-svg" style="max-width:${Math.min(W, 380)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Zigzag layout across ${numRows} rows">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Written top-to-bottom then diagonally up across ${numRows} rows; read row by row</div>` +
+      `</div>`
+    );
+  }
+
+  function renderCutStickSvg(n, cuts) {
+    if (!Number.isInteger(n) || n < 2 || n > 100 || !isNumArray(cuts)) return '';
+    const cutSet = new Set(cuts);
+    const W = 360, H = 82, padL = 22, padR = 22;
+    const barW = W - padL - padR;
+    const xOf = (v) => padL + (v / n) * barW;
+    const yTop = 28, barH = 22;
+    let svg = `<rect x="${padL}" y="${yTop}" width="${barW}" height="${barH}" rx="4" fill="rgba(217, 119, 6, 0.16)" stroke="var(--warn, #d97706)" stroke-width="1.5"></rect>`;
+    for (let i = 0; i <= n; i++) {
+      const x = xOf(i);
+      const isCut = cutSet.has(i);
+      if (isCut) {
+        svg +=
+          `<line x1="${x.toFixed(1)}" y1="${yTop - 10}" x2="${x.toFixed(1)}" y2="${yTop + barH + 8}" stroke="var(--danger, #dc2626)" stroke-width="2" stroke-dasharray="3 2"></line>` +
+          `<circle cx="${x.toFixed(1)}" cy="${yTop - 12}" r="3.5" fill="var(--danger, #dc2626)"></circle>`;
+      } else if (n <= 20 || i === 0 || i === n) {
+        svg += `<line x1="${x.toFixed(1)}" y1="${yTop + barH - 6}" x2="${x.toFixed(1)}" y2="${yTop + barH}" stroke="var(--fg-muted)" stroke-width="1"></line>`;
+      }
+      if (n <= 15 || isCut || i === 0 || i === n) {
+        svg += `<text x="${x.toFixed(1)}" y="${yTop + barH + 20}" text-anchor="middle" font-size="9.5" font-weight="${isCut ? '700' : '400'}" fill="${isCut ? 'var(--danger, #dc2626)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${i}</text>`;
+      }
+    }
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="cut-stick">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Wooden stick of length ${n} with cuts at ${cuts.join(', ')}">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Stick length ${n}; red dashed lines mark required cut positions [${cuts.slice().sort((a, b) => a - b).join(', ')}]</div>` +
+      `</div>`
+    );
+  }
+
+  function renderJobSchedulingSvg(starts, ends, profits) {
+    if (!isNumArray(starts) || !isNumArray(ends) || !isNumArray(profits)) return '';
+    const n = Math.min(starts.length, ends.length, profits.length);
+    if (n < 2 || n > 10) return '';
+    const jobs = Array.from({ length: n }, (_, i) => ({ idx: i, s: starts[i], e: ends[i], p: profits[i] }))
+      .sort((a, b) => (a.e !== b.e ? a.e - b.e : a.s - b.s));
+    const dp = new Array(n + 1).fill(0);
+    const take = new Array(n).fill(false);
+    const prevIdx = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      let pIdx = 0;
+      for (let j = i - 1; j >= 0; j--) {
+        if (jobs[j].e <= jobs[i].s) { pIdx = j + 1; break; }
+      }
+      prevIdx[i] = pIdx;
+      const withCur = jobs[i].p + dp[pIdx];
+      if (withCur >= dp[i]) {
+        dp[i + 1] = withCur;
+        take[i] = true;
+      } else {
+        dp[i + 1] = dp[i];
+      }
+    }
+    const chosen = new Set();
+    let cur = n;
+    while (cur > 0) {
+      if (take[cur - 1]) {
+        chosen.add(jobs[cur - 1].idx);
+        cur = prevIdx[cur - 1];
+      } else {
+        cur--;
+      }
+    }
+    const minT = Math.min(...starts), maxT = Math.max(...ends);
+    const span = Math.max(1, maxT - minT);
+    const W = 380, padL = 22, padR = 22, rowH = 24, topPad = 14;
+    const H = topPad + n * rowH + 28;
+    const xOf = (v) => padL + ((v - minT) / span) * (W - padL - padR);
+    let svg = '';
+    for (let i = 0; i < n; i++) {
+      const x1 = xOf(starts[i]), x2 = Math.max(x1 + 26, xOf(ends[i]));
+      const y = topPad + i * rowH;
+      const isWin = chosen.has(i);
+      svg +=
+        `<rect x="${x1.toFixed(1)}" y="${y}" width="${(x2 - x1).toFixed(1)}" height="17" rx="5" fill="${isWin ? 'rgba(21, 128, 61, 0.22)' : 'var(--surface-2)'}" stroke="${isWin ? 'var(--success)' : 'var(--border-col)'}" stroke-width="${isWin ? '1.8' : '1.1'}"></rect>` +
+        `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${y + 12}" text-anchor="middle" font-size="9.5" font-weight="${isWin ? '700' : '500'}" fill="${isWin ? 'var(--success)' : 'var(--fg)'}" font-family="var(--font-mono)">[${starts[i]},${ends[i]}] +${profits[i]}</text>`;
+    }
+    const axisY = H - 16;
+    svg += `<line x1="${padL}" y1="${axisY}" x2="${W - padR}" y2="${axisY}" stroke="var(--fg-muted)" stroke-width="1"></line>`;
+    Array.from(new Set([minT, Math.round((minT + maxT) / 2), maxT])).forEach((t) => {
+      svg += `<text x="${xOf(t).toFixed(1)}" y="${axisY + 12}" text-anchor="middle" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${t}</text>`;
+    });
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="job-schedule">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Job scheduling intervals with max profit ${dp[n]}">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Green highlighted non-overlapping jobs achieve maximum profit = ${dp[n]}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderMountainSvg(arr, target) {
+    if (!isNumArray(arr) || arr.length < 3 || arr.length > 18) return '';
+    const n = arr.length;
+    const minV = Math.min(0, ...arr), maxV = Math.max(1, ...arr);
+    const span = Math.max(1, maxV - minV);
+    let peakIdx = 0;
+    for (let i = 1; i < n; i++) if (arr[i] > arr[peakIdx]) peakIdx = i;
+    const targetIdx = typeof target === 'number' ? arr.indexOf(target) : -1;
+
+    const W = 350, H = 148, padL = 28, padR = 20, padT = 22, padB = 26;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const xOf = (i) => padL + (i / (n - 1)) * plotW;
+    const yOf = (v) => padT + plotH - ((v - minV) / span) * plotH;
+    const baseY = padT + plotH;
+
+    const linePts = arr.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+    const areaPts = `${xOf(0).toFixed(1)},${baseY.toFixed(1)} ${linePts} ${xOf(n - 1).toFixed(1)},${baseY.toFixed(1)}`;
+    let svg =
+      `<polygon points="${areaPts}" fill="rgba(2, 132, 199, 0.14)"></polygon>` +
+      `<polyline points="${linePts}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"></polyline>` +
+      `<line x1="${padL}" y1="${baseY}" x2="${W - padR}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1"></line>`;
+    arr.forEach((v, i) => {
+      const cx = xOf(i), cy = yOf(v);
+      const isPeak = i === peakIdx;
+      const isTgt = i === targetIdx;
+      const col = isTgt ? 'var(--success)' : isPeak ? 'var(--warn, #d97706)' : 'var(--accent)';
+      svg +=
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isPeak || isTgt ? 4.5 : 3}" fill="${isPeak || isTgt ? col : 'var(--surface)'}" stroke="${col}" stroke-width="1.6"></circle>` +
+        `<text x="${cx.toFixed(1)}" y="${(cy - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isPeak || isTgt ? '700' : '500'}" fill="${isPeak || isTgt ? col : 'var(--fg-secondary)'}" font-family="var(--font-mono)">${v}</text>` +
+        `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">${i}</text>`;
+    });
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="mountain">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Mountain array profile with peak at index ${peakIdx}">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Peak at index ${peakIdx} (value ${arr[peakIdx]})${targetIdx >= 0 ? `; first target ${target} at index ${targetIdx}` : typeof target === 'number' ? `; target ${target} not present` : ''}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderCarFleetSvg(target, positions, speeds) {
+    if (typeof target !== 'number' || !isNumArray(positions) || !isNumArray(speeds)) return '';
+    const n = Math.min(positions.length, speeds.length);
+    if (n < 2 || n > 8) return '';
+    const cars = Array.from({ length: n }, (_, i) => ({ pos: positions[i], spd: speeds[i], t: (target - positions[i]) / Math.max(1e-6, speeds[i]) }))
+      .sort((a, b) => b.pos - a.pos);
+    let fleets = 0, slowT = -1;
+    const fleetOf = new Map();
+    cars.forEach((car, i) => {
+      if (car.t > slowT) {
+        fleets++;
+        slowT = car.t;
+      }
+      fleetOf.set(i, fleets - 1);
+      car.arriveT = slowT;
+    });
+    const maxT = Math.max(1, ...cars.map((c) => c.arriveT));
+    const W = 360, H = 160, padL = 34, padR = 24, padT = 18, padB = 28;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const xOf = (t) => padL + (t / maxT) * plotW;
+    const yOf = (p) => padT + plotH - (p / Math.max(1, target)) * plotH;
+    const colors = ['var(--accent)', 'var(--success)', 'var(--violet, #7c3aed)', 'var(--warn, #d97706)', 'var(--danger, #dc2626)'];
+
+    let svg =
+      `<line x1="${padL}" y1="${yOf(target).toFixed(1)}" x2="${W - padR}" y2="${yOf(target).toFixed(1)}" stroke="var(--danger, #dc2626)" stroke-width="1.5" stroke-dasharray="4 3"></line>` +
+      `<text x="${W - padR}" y="${(yOf(target) - 5).toFixed(1)}" text-anchor="end" font-size="9" font-weight="650" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">target = ${target}</text>` +
+      `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="var(--fg-muted)" stroke-width="1.2"></line>` +
+      `<line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--fg-muted)" stroke-width="1.2"></line>`;
+
+    cars.forEach((car, i) => {
+      const col = colors[fleetOf.get(i) % colors.length];
+      svg +=
+        `<line x1="${xOf(0).toFixed(1)}" y1="${yOf(car.pos).toFixed(1)}" x2="${xOf(car.arriveT).toFixed(1)}" y2="${yOf(target).toFixed(1)}" stroke="${col}" stroke-width="1.8" opacity="0.86"></line>` +
+        `<circle cx="${xOf(0).toFixed(1)}" cy="${yOf(car.pos).toFixed(1)}" r="3.2" fill="${col}"></circle>` +
+        `<text x="${padL - 6}" y="${(yOf(car.pos) + 3).toFixed(1)}" text-anchor="end" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${car.pos}</text>`;
+    });
+    svg += `<text x="${(padL + W - padR) / 2}" y="${H - 6}" text-anchor="middle" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">time t (0 .. ${Number(maxT.toFixed(1))})</text>`;
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="car-fleet">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Car fleet position vs time trajectories forming ${fleets} fleets">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Position-vs-time trajectories coloured by fleet (${fleets} fleet${fleets === 1 ? '' : 's'} reach target ${target})</div>` +
+      `</div>`
+    );
+  }
+
+  function renderTrieSvg(words) {
+    const clean = (words || []).filter((w) => typeof w === 'string' && w.length >= 1 && w.length <= 10).slice(0, 6);
+    if (!clean.length) return '';
+    let uid = 1;
+    const root = { id: uid++, ch: 'root', end: false, children: new Map() };
+    for (const w of clean) {
+      let cur = root;
+      for (const ch of w) {
+        if (!cur.children.has(ch)) cur.children.set(ch, { id: uid++, ch, end: false, children: new Map() });
+        cur = cur.children.get(ch);
+      }
+      cur.end = true;
+    }
+    const nodes = [];
+    const edges = [];
+    let slot = 0, maxDepth = 0;
+    function layout(node, depth) {
+      maxDepth = Math.max(maxDepth, depth);
+      const kids = Array.from(node.children.values());
+      if (!kids.length) {
+        const entry = { node, depth, slot: slot++ };
+        nodes.push(entry);
+        return entry.slot;
+      }
+      const kidSlots = kids.map((k) => {
+        edges.push([node, k]);
+        return layout(k, depth + 1);
+      });
+      const avg = (kidSlots[0] + kidSlots[kidSlots.length - 1]) / 2;
+      nodes.push({ node, depth, slot: avg });
+      return avg;
+    }
+    layout(root, 0);
+    const stepX = Math.max(36, Math.min(54, Math.floor(240 / Math.max(1, slot))));
+    const stepY = 38;
+    const padX = 28, padY = 20;
+    const W = Math.max(180, Math.max(1, slot - 1) * stepX + padX * 2);
+    const H = maxDepth * stepY + padY * 2 + 8;
+    const pos = new Map();
+    nodes.forEach((e) => pos.set(e.node.id, { x: padX + e.slot * stepX, y: padY + e.depth * stepY }));
+    let svg = '';
+    edges.forEach(([a, b]) => {
+      const p1 = pos.get(a.id), p2 = pos.get(b.id);
+      svg += `<line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.3" opacity="0.72"></line>`;
+    });
+    nodes.forEach(({ node }) => {
+      const pt = pos.get(node.id);
+      const isRoot = node === root;
+      const r = isRoot ? 15 : 12;
+      svg +=
+        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${r}" fill="${node.end ? 'rgba(21, 128, 61, 0.20)' : isRoot ? 'var(--surface-2)' : 'var(--surface)'}" stroke="${node.end ? 'var(--success)' : 'var(--fg-muted)'}" stroke-width="${node.end ? '2' : '1.3'}"></circle>` +
+        (node.end ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${r - 3.2}" fill="none" stroke="var(--success)" stroke-width="0.9"></circle>` : '') +
+        `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 3.5).toFixed(1)}" text-anchor="middle" font-size="${isRoot ? 9 : 11}" font-weight="${node.end ? '700' : '600'}" fill="${node.end ? 'var(--success)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(node.ch)}</text>`;
+    });
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="trie">` +
+      `<svg class="prob-diagram-svg" style="max-width:${Math.min(W, 340)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Prefix trie containing ${esc(clean.join(', '))}">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Prefix tree for [${clean.map((w) => `"${esc(w)}"`).join(', ')}]; double-ringed green nodes mark end of word</div>` +
+      `</div>`
+    );
+  }
+
+  function renderInterleavingSvg(s1, s2, s3) {
+    if (typeof s1 !== 'string' || typeof s2 !== 'string' || typeof s3 !== 'string') return '';
+    if (s1.length + s2.length !== s3.length || s3.length < 2 || s3.length > 16) return '';
+    const m = s1.length, n = s2.length;
+    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(false));
+    dp[0][0] = true;
+    for (let i = 0; i <= m; i++) {
+      for (let j = 0; j <= n; j++) {
+        if (i > 0 && dp[i - 1][j] && s1[i - 1] === s3[i + j - 1]) dp[i][j] = true;
+        if (j > 0 && dp[i][j - 1] && s2[j - 1] === s3[i + j - 1]) dp[i][j] = true;
+      }
+    }
+    if (!dp[m][n]) return '';
+    const src = [];
+    let i = m, j = n;
+    while (i > 0 || j > 0) {
+      if (i > 0 && dp[i - 1][j] && s1[i - 1] === s3[i + j - 1]) {
+        src.push(1);
+        i--;
+      } else {
+        src.push(2);
+        j--;
+      }
+    }
+    src.reverse();
+    const cell = 24, gap = 3, padX = 14, padY = 14;
+    const W = padX * 2 + s3.length * (cell + gap) - gap;
+    const H = padY * 2 + cell + 16;
+    let svg = '';
+    for (let k = 0; k < s3.length; k++) {
+      const x = padX + k * (cell + gap);
+      const from1 = src[k] === 1;
+      svg +=
+        `<rect x="${x}" y="${padY}" width="${cell}" height="${cell}" rx="5" fill="${from1 ? 'rgba(2, 132, 199, 0.20)' : 'rgba(21, 128, 61, 0.20)'}" stroke="${from1 ? 'var(--accent)' : 'var(--success)'}" stroke-width="1.3"></rect>` +
+        `<text x="${x + cell / 2}" y="${padY + cell / 2 + 4}" text-anchor="middle" font-size="11.5" font-weight="650" fill="${from1 ? 'var(--accent)' : 'var(--success)'}" font-family="var(--font-mono)">${esc(s3[k])}</text>` +
+        `<text x="${x + cell / 2}" y="${padY + cell + 12}" text-anchor="middle" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">s${src[k]}</text>`;
+    }
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="interleaving">` +
+      `<svg class="prob-diagram-svg" style="max-width:${Math.min(W, 380)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Interleaving string colour breakdown">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Blue blocks come in order from s1 ("${esc(s1)}"), green blocks from s2 ("${esc(s2)}")</div>` +
+      `</div>`
+    );
+  }
+
+  function renderCalendarSvg(tcArgs) {
+    if (!Array.isArray(tcArgs) || !Array.isArray(tcArgs[0]) || !Array.isArray(tcArgs[1])) return '';
+    const ops = tcArgs[0], args = tcArgs[1];
+    const booked = [];
+    const attempts = [];
+    for (let i = 0; i < ops.length; i++) {
+      if (ops[i] === 'book' && Array.isArray(args[i]) && args[i].length === 2) {
+        const [s, e] = args[i];
+        const ok = booked.every(([bs, be]) => e <= bs || s >= be);
+        if (ok) booked.push([s, e]);
+        attempts.push({ s, e, ok });
+      }
+    }
+    if (!attempts.length || attempts.length > 8) return '';
+    const minV = Math.min(...attempts.map((a) => a.s));
+    const maxV = Math.max(...attempts.map((a) => a.e));
+    const span = Math.max(1, maxV - minV);
+    const W = 360, padL = 22, padR = 22, rowH = 22, topPad = 14;
+    const H = topPad + attempts.length * rowH + 26;
+    const xOf = (v) => padL + ((v - minV) / span) * (W - padL - padR);
+    let svg = '';
+    attempts.forEach((a, idx) => {
+      const x1 = xOf(a.s), x2 = Math.max(x1 + 22, xOf(a.e)), y = topPad + idx * rowH;
+      svg +=
+        `<rect x="${x1.toFixed(1)}" y="${y}" width="${(x2 - x1).toFixed(1)}" height="15" rx="4" fill="${a.ok ? 'rgba(21, 128, 61, 0.20)' : 'rgba(220, 38, 38, 0.16)'}" stroke="${a.ok ? 'var(--success)' : 'var(--danger, #dc2626)'}" stroke-width="1.4" ${a.ok ? '' : 'stroke-dasharray="3 2"'}></rect>` +
+        `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${y + 11}" text-anchor="middle" font-size="9.5" font-weight="650" fill="${a.ok ? 'var(--success)' : 'var(--danger, #dc2626)'}" font-family="var(--font-mono)">[${a.s},${a.e}) ${a.ok ? 'OK' : 'conflict'}</text>`;
+    });
+    const axisY = H - 14;
+    svg += `<line x1="${padL}" y1="${axisY}" x2="${W - padR}" y2="${axisY}" stroke="var(--fg-muted)" stroke-width="1"></line>`;
+    Array.from(new Set([minV, Math.round((minV + maxV) / 2), maxV])).forEach((t) => {
+      svg += `<text x="${xOf(t).toFixed(1)}" y="${axisY + 11}" text-anchor="middle" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${t}</text>`;
+    });
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="calendar-intervals">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Calendar booking timeline">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Green = booked without overlap, red dashed = rejected double-booking</div>` +
+      `</div>`
+    );
+  }
+
+  function renderBusRoutesSvg(routes, source, target) {
+    if (!Array.isArray(routes) || !routes.length || routes.length > 5) return '';
+    const W = 370, rowH = 34, padL = 62, padR = 16, padT = 14;
+    const H = padT * 2 + routes.length * rowH;
+    const stopCounts = new Map();
+    routes.forEach((rt) => (rt || []).forEach((s) => stopCounts.set(s, (stopCounts.get(s) || 0) + 1)));
+    const colors = ['var(--accent)', 'var(--success)', 'var(--violet, #7c3aed)', 'var(--warn, #d97706)', 'var(--danger, #dc2626)'];
+    let svg = '';
+    routes.forEach((rt, rIdx) => {
+      if (!Array.isArray(rt) || !rt.length) return;
+      const y = padT + rIdx * rowH + rowH / 2;
+      const col = colors[rIdx % colors.length];
+      svg += `<text x="10" y="${y + 4}" font-size="9.5" font-weight="650" fill="${col}" font-family="var(--font-mono)">Bus ${rIdx}</text>`;
+      const stops = rt.slice(0, 6);
+      const step = Math.min(62, Math.floor((W - padL - padR - 20) / Math.max(1, stops.length - 1)));
+      if (stops.length >= 2) {
+        svg += `<line x1="${padL + 12}" y1="${y}" x2="${padL + 12 + (stops.length - 1) * step}" y2="${y}" stroke="${col}" stroke-width="2" stroke-opacity="0.55"></line>`;
+      }
+      stops.forEach((st, sIdx) => {
+        const cx = padL + 12 + sIdx * step;
+        const isSrc = st === source, isDst = st === target, isTransfer = (stopCounts.get(st) || 0) >= 2;
+        const fill = isSrc ? 'rgba(2, 132, 199, 0.24)' : isDst ? 'rgba(21, 128, 61, 0.24)' : isTransfer ? 'rgba(217, 119, 6, 0.22)' : 'var(--surface)';
+        const stroke = isSrc ? 'var(--accent)' : isDst ? 'var(--success)' : isTransfer ? 'var(--warn, #d97706)' : col;
+        svg +=
+          `<circle cx="${cx}" cy="${y}" r="11" fill="${fill}" stroke="${stroke}" stroke-width="${isSrc || isDst || isTransfer ? '2' : '1.3'}"></circle>` +
+          `<text x="${cx}" y="${y + 3.5}" text-anchor="middle" font-size="9.5" font-weight="650" fill="var(--fg)" font-family="var(--font-mono)">${esc(st)}</text>`;
+      });
+    });
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="bus-routes">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Bus routes transit diagram">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Blue = source (${esc(source)}), green = target (${esc(target)}), amber = shared transfer stops</div>` +
+      `</div>`
+    );
+  }
+
+  function renderGraphDiagramHtml(lcNum, vars, parsedOut) {
     // LC 1584: 2D coordinate points with Manhattan MST edges
     if (lcNum === 1584 && Array.isArray(vars.points) && vars.points.length >= 2 && vars.points.length <= 12) {
       const pts = vars.points;
@@ -3098,7 +4449,6 @@
       const W = 320, H = 180, pad = 28;
       const sx = (v) => pad + ((v - minX) / Math.max(1, maxX - minX)) * (W - pad * 2);
       const sy = (v) => H - pad - ((v - minY) / Math.max(1, maxY - minY)) * (H - pad * 2);
-      // Prim's MST
       const used = new Array(pts.length).fill(false);
       used[0] = true;
       const mstEdges = [];
@@ -3139,9 +4489,20 @@
       );
     }
 
+    if (lcNum === 815 && Array.isArray(vars.routes)) {
+      return renderBusRoutesSvg(vars.routes, vars.source, vars.target);
+    }
+
     const nodes = [];
     const edges = [];
     let directed = true;
+    const dangerEdges = new Set();
+    const accentNodes = new Set();
+    const successNodes = new Set();
+    const nodeColorOverride = new Map();
+    let caption = '';
+
+    const edgeKey = (u, v, isDir) => (isDir ? `${u}->${v}` : String(u) < String(v) ? `${u}-${v}` : `${v}-${u}`);
 
     if (Array.isArray(vars.flights) && vars.flights.length) {
       const nodeSet = new Set();
@@ -3153,6 +4514,22 @@
         }
       });
       nodes.push(...Array.from(nodeSet).sort((a, b) => a - b));
+      if (vars.src !== undefined) accentNodes.add(vars.src);
+      if (vars.dst !== undefined) successNodes.add(vars.dst);
+      caption = `Weighted flight graph (blue = src ${vars.src}, green = dst ${vars.dst})`;
+    } else if (Array.isArray(vars.times) && vars.times.length) {
+      const nodeSet = new Set();
+      if (Number.isInteger(vars.n)) for (let i = 1; i <= vars.n && i <= 10; i++) nodeSet.add(i);
+      vars.times.forEach((t) => {
+        if (Array.isArray(t) && t.length >= 3) {
+          nodeSet.add(t[0]);
+          nodeSet.add(t[1]);
+          edges.push({ from: t[0], to: t[1], label: String(t[2]) });
+        }
+      });
+      nodes.push(...Array.from(nodeSet).sort((a, b) => a - b));
+      if (vars.k !== undefined) accentNodes.add(vars.k);
+      caption = `Directed weighted network starting from source node k = ${vars.k}`;
     } else if (Array.isArray(vars.prerequisites) && vars.prerequisites.length) {
       const n = Number.isInteger(vars.numCourses) ? vars.numCourses : 0;
       const nodeSet = new Set();
@@ -3165,6 +4542,41 @@
         }
       });
       nodes.push(...Array.from(nodeSet).sort((a, b) => a - b));
+      caption = 'Arrows point from prerequisite course to dependent course';
+    } else if (Array.isArray(vars.tickets) && vars.tickets.length) {
+      const nodeSet = new Set();
+      vars.tickets.forEach((tk) => {
+        if (Array.isArray(tk) && tk.length >= 2) {
+          nodeSet.add(String(tk[0]));
+          nodeSet.add(String(tk[1]));
+          edges.push({ from: String(tk[0]), to: String(tk[1]), label: '' });
+        }
+      });
+      nodes.push(...Array.from(nodeSet));
+      accentNodes.add('JFK');
+      caption = 'Directed flight ticket graph starting from JFK';
+    } else if (Array.isArray(vars.pairs) && vars.pairs.length) {
+      const nodeSet = new Set();
+      vars.pairs.forEach((pr) => {
+        if (Array.isArray(pr) && pr.length >= 2) {
+          nodeSet.add(pr[0]);
+          nodeSet.add(pr[1]);
+          edges.push({ from: pr[0], to: pr[1], label: '' });
+        }
+      });
+      nodes.push(...Array.from(nodeSet).sort((a, b) => a - b));
+      caption = 'Directed Eulerian path graph formed by pairs [start, end]';
+    } else if (Array.isArray(vars.equations) && Array.isArray(vars.values) && vars.equations.length) {
+      const nodeSet = new Set();
+      vars.equations.forEach((eq, idx) => {
+        if (Array.isArray(eq) && eq.length >= 2) {
+          nodeSet.add(String(eq[0]));
+          nodeSet.add(String(eq[1]));
+          edges.push({ from: String(eq[0]), to: String(eq[1]), label: String(vars.values[idx] ?? '') });
+        }
+      });
+      nodes.push(...Array.from(nodeSet));
+      caption = 'Weighted ratio graph: edge a -> b with weight v represents a / b = v';
     } else if (Array.isArray(vars.adjList) && vars.adjList.length) {
       directed = false;
       const seenEdge = new Set();
@@ -3173,7 +4585,7 @@
         nodes.push(u);
         if (Array.isArray(nbrs)) {
           nbrs.forEach((v) => {
-            const key = u < v ? `${u}-${v}` : `${v}-${u}`;
+            const key = edgeKey(u, v, false);
             if (!seenEdge.has(key)) {
               seenEdge.add(key);
               edges.push({ from: u, to: v, label: '' });
@@ -3181,62 +4593,209 @@
           });
         }
       });
+      caption = 'Undirected graph adjacency structure';
+    } else if (Array.isArray(vars.graph) && vars.graph.length) {
+      directed = false;
+      const seenEdge = new Set();
+      vars.graph.forEach((nbrs, u) => {
+        nodes.push(u);
+        if (Array.isArray(nbrs)) {
+          nbrs.forEach((v) => {
+            const key = edgeKey(u, v, false);
+            if (!seenEdge.has(key)) {
+              seenEdge.add(key);
+              edges.push({ from: u, to: v, label: '' });
+            }
+          });
+        }
+      });
+      if (lcNum === 785) {
+        const colour = new Map();
+        let bipartite = true;
+        for (const start of nodes) {
+          if (colour.has(start)) continue;
+          colour.set(start, 0);
+          const q = [start];
+          while (q.length) {
+            const u = q.shift();
+            for (const v of (vars.graph[u] || [])) {
+              if (!colour.has(v)) {
+                colour.set(v, 1 - colour.get(u));
+                q.push(v);
+              } else if (colour.get(v) === colour.get(u)) {
+                bipartite = false;
+                dangerEdges.add(edgeKey(u, v, false));
+              }
+            }
+          }
+        }
+        nodes.forEach((u) => {
+          if (colour.get(u) === 0) accentNodes.add(u);
+          else successNodes.add(u);
+        });
+        caption = bipartite
+          ? 'Valid 2-colouring: every edge connects blue (Set A) to green (Set B)'
+          : 'Not bipartite: red edge(s) link two nodes forced into the same colour group';
+      } else {
+        caption = 'Undirected graph to traverse visiting every node';
+      }
+    } else if ((Array.isArray(vars.edges) && vars.edges.length) || (Array.isArray(vars.connections) && vars.connections.length)) {
+      directed = false;
+      const rawEdges = vars.edges || vars.connections;
+      const nodeSet = new Set();
+      const baseZero = lcNum !== 684;
+      if (Number.isInteger(vars.n)) {
+        for (let i = 0; i < vars.n && i < 10; i++) nodeSet.add(baseZero ? i : i + 1);
+      }
+      rawEdges.forEach((e) => {
+        if (Array.isArray(e) && e.length >= 2) {
+          nodeSet.add(e[0]);
+          nodeSet.add(e[1]);
+          edges.push({ from: e[0], to: e[1], label: '' });
+        }
+      });
+      nodes.push(...Array.from(nodeSet).sort((a, b) => a - b));
+
+      if (lcNum === 684 || lcNum === 261) {
+        const parent = new Map(nodes.map((u) => [u, u]));
+        const find = (x) => (parent.get(x) === x ? x : (parent.set(x, find(parent.get(x))), parent.get(x)));
+        edges.forEach((e) => {
+          const ra = find(e.from), rb = find(e.to);
+          if (ra === rb) dangerEdges.add(edgeKey(e.from, e.to, false));
+          else parent.set(ra, rb);
+        });
+        caption = lcNum === 684
+          ? 'Red highlighted edge completes a cycle and is the redundant connection'
+          : dangerEdges.size
+          ? 'Contains a cycle (red edge), so this graph is not a valid tree'
+          : 'Connected and acyclic, forming a valid tree';
+      } else if (lcNum === 1192) {
+        if (Array.isArray(parsedOut)) {
+          parsedOut.forEach((br) => {
+            if (Array.isArray(br) && br.length === 2) dangerEdges.add(edgeKey(br[0], br[1], false));
+          });
+        }
+        caption = 'Red dashed edge(s) are critical bridges whose removal disconnects the network';
+      } else if (lcNum === 310) {
+        if (Array.isArray(parsedOut)) parsedOut.forEach((r) => accentNodes.add(r));
+        caption = `Blue highlighted centre node(s) [${Array.isArray(parsedOut) ? parsedOut.join(', ') : ''}] yield minimum height trees`;
+      } else if (lcNum === 323) {
+        const adj = new Map(nodes.map((u) => [u, []]));
+        edges.forEach((e) => { adj.get(e.from)?.push(e.to); adj.get(e.to)?.push(e.from); });
+        const seen = new Set();
+        const compCols = ['var(--accent)', 'var(--success)', 'var(--violet, #7c3aed)', 'var(--warn, #d97706)'];
+        let compCount = 0;
+        for (const u of nodes) {
+          if (seen.has(u)) continue;
+          const col = compCols[compCount % compCols.length];
+          compCount++;
+          const q = [u];
+          seen.add(u);
+          while (q.length) {
+            const cur = q.shift();
+            nodeColorOverride.set(cur, col);
+            for (const nxt of (adj.get(cur) || [])) {
+              if (!seen.has(nxt)) { seen.add(nxt); q.push(nxt); }
+            }
+          }
+        }
+        caption = `${compCount} distinct connected component${compCount === 1 ? '' : 's'} shown by node colour`;
+      } else {
+        caption = 'Undirected graph structure';
+      }
     } else {
       return '';
     }
 
     if (nodes.length < 2 || nodes.length > 10) return '';
-    const W = 320;
-    const H = 165;
+    const W = 336;
+    const H = 176;
     const cx = W / 2;
     const cy = H / 2;
-    const rad = Math.min(108, Math.max(54, nodes.length * 16));
-    const radY = 54;
     const pos = new Map();
-    nodes.forEach((id, i) => {
-      const ang = -Math.PI / 2 + (2 * Math.PI * i) / nodes.length;
-      pos.set(id, { x: cx + rad * Math.cos(ang), y: cy + radY * Math.sin(ang) });
-    });
 
-    const markerId = `prob-gr-arr-${lcNum || 1}`;
+    // Put single high-degree hub at centre for star graphs (LC 847 Ex 1, LC 310 Ex 1)
+    const deg = new Map(nodes.map((u) => [u, 0]));
+    edges.forEach((e) => { deg.set(e.from, (deg.get(e.from) || 0) + 1); deg.set(e.to, (deg.get(e.to) || 0) + 1); });
+    const hub = nodes.length >= 4 ? nodes.find((u) => deg.get(u) === nodes.length - 1 && edges.length === nodes.length - 1) : undefined;
+    if (hub !== undefined) {
+      pos.set(hub, { x: cx, y: cy });
+      const rim = nodes.filter((u) => u !== hub);
+      rim.forEach((id, i) => {
+        const ang = -Math.PI / 2 + (2 * Math.PI * i) / rim.length;
+        pos.set(id, { x: cx + 92 * Math.cos(ang), y: cy + 56 * Math.sin(ang) });
+      });
+    } else {
+      const rad = Math.min(112, Math.max(58, nodes.length * 17));
+      const radY = 56;
+      nodes.forEach((id, i) => {
+        const ang = -Math.PI / 2 + (2 * Math.PI * i) / nodes.length;
+        pos.set(id, { x: cx + rad * Math.cos(ang), y: cy + radY * Math.sin(ang) });
+      });
+    }
+
+    const markerId = nextDiagId('prob-gr-arr');
+    const dangerMarkerId = nextDiagId('prob-gr-darr');
     let svg = directed
-      ? `<defs><marker id="${markerId}" viewBox="0 0 10 10" refX="21" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--fg-muted)"></path></marker></defs>`
+      ? `<defs>` +
+        `<marker id="${markerId}" viewBox="0 0 10 10" refX="21" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--fg-muted)"></path></marker>` +
+        `<marker id="${dangerMarkerId}" viewBox="0 0 10 10" refX="21" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--danger, #dc2626)"></path></marker>` +
+        `</defs>`
       : '';
 
+    const dirPairs = new Set(edges.map((e) => `${e.from}->${e.to}`));
     edges.forEach((e) => {
       const a = pos.get(e.from);
       const b = pos.get(e.to);
       if (!a || !b) return;
-      svg += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.4" ${directed ? `marker-end="url(#${markerId})"` : ''}></line>`;
+      const isDanger = dangerEdges.has(edgeKey(e.from, e.to, directed));
+      const stroke = isDanger ? 'var(--danger, #dc2626)' : 'var(--fg-muted)';
+      const sw = isDanger ? '2.2' : '1.4';
+      const dash = isDanger && lcNum === 1192 ? 'stroke-dasharray="4 2"' : '';
+      const hasReverse = directed && dirPairs.has(`${e.to}->${e.from}`);
+      if (hasReverse) {
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const nx = (-dy / len) * 16, ny = (dx / len) * 16;
+        const qx = (a.x + b.x) / 2 + nx, qy = (a.y + b.y) / 2 + ny;
+        svg += `<path d="M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${qx.toFixed(1)} ${qy.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${sw}" ${dash} marker-end="url(#${isDanger ? dangerMarkerId : markerId})"></path>`;
+      } else {
+        svg += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${stroke}" stroke-width="${sw}" ${dash} ${directed ? `marker-end="url(#${isDanger ? dangerMarkerId : markerId})"` : ''}></line>`;
+      }
       if (e.label) {
         const mx = (a.x + b.x) / 2;
         const my = (a.y + b.y) / 2 - 4;
+        const lw = Math.max(24, e.label.length * 6.5 + 10);
         svg +=
-          `<rect x="${(mx - 14).toFixed(1)}" y="${(my - 9).toFixed(1)}" width="28" height="14" rx="4" fill="var(--surface)" stroke="var(--border-col)" stroke-width="0.8"></rect>` +
+          `<rect x="${(mx - lw / 2).toFixed(1)}" y="${(my - 9).toFixed(1)}" width="${lw.toFixed(1)}" height="14" rx="4" fill="var(--surface)" stroke="var(--border-col)" stroke-width="0.8"></rect>` +
           `<text x="${mx.toFixed(1)}" y="${(my + 1).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="650" fill="var(--accent)" font-family="var(--font-mono)">${esc(e.label)}</text>`;
       }
     });
 
+    const isStringNodes = nodes.some((id) => String(id).length >= 3);
     nodes.forEach((id) => {
       const pt = pos.get(id);
-      const isSrc = vars.src !== undefined && id === vars.src;
-      const isDst = vars.dst !== undefined && id === vars.dst;
-      const fill = isSrc ? 'rgba(2, 132, 199, 0.20)' : isDst ? 'rgba(21, 128, 61, 0.20)' : 'var(--surface)';
-      const stroke = isSrc ? 'var(--accent)' : isDst ? 'var(--success)' : 'var(--fg-muted)';
-      svg +=
-        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="13.5" fill="${fill}" stroke="${stroke}" stroke-width="${isSrc || isDst ? '2' : '1.4'}"></circle>` +
-        `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="650" fill="${isSrc ? 'var(--accent)' : isDst ? 'var(--success)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(id)}</text>`;
+      const isAcc = accentNodes.has(id);
+      const isSuc = successNodes.has(id);
+      const customCol = nodeColorOverride.get(id);
+      const fill = isAcc ? 'rgba(2, 132, 199, 0.20)' : isSuc ? 'rgba(21, 128, 61, 0.20)' : 'var(--surface)';
+      const stroke = customCol || (isAcc ? 'var(--accent)' : isSuc ? 'var(--success)' : 'var(--fg-muted)');
+      const txtCol = customCol || (isAcc ? 'var(--accent)' : isSuc ? 'var(--success)' : 'var(--fg)');
+      if (isStringNodes) {
+        const pw = Math.max(36, String(id).length * 7.5 + 14);
+        svg +=
+          `<rect x="${(pt.x - pw / 2).toFixed(1)}" y="${(pt.y - 12).toFixed(1)}" width="${pw.toFixed(1)}" height="24" rx="12" fill="${fill}" stroke="${stroke}" stroke-width="${isAcc || isSuc ? '2' : '1.4'}"></rect>` +
+          `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 3.5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="650" fill="${txtCol}" font-family="var(--font-mono)">${esc(id)}</text>`;
+      } else {
+        svg +=
+          `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="13.5" fill="${fill}" stroke="${stroke}" stroke-width="${isAcc || isSuc || customCol ? '2' : '1.4'}"></circle>` +
+          `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="650" fill="${txtCol}" font-family="var(--font-mono)">${esc(id)}</text>`;
+      }
     });
-
-    const caption = vars.flights
-      ? `Weighted flight graph (blue = src ${vars.src}, green = dst ${vars.dst})`
-      : vars.prerequisites
-      ? 'Arrows point from prerequisite course to dependent course'
-      : 'Undirected graph adjacency structure';
 
     return (
       `<div class="prob-example-diagram" data-diagram-kind="graph">` +
-      `<svg class="prob-diagram-svg" style="max-width:340px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Graph example diagram">${svg}</svg>` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Graph example diagram">${svg}</svg>` +
       `<div class="prob-diagram-caption">${esc(caption)}</div>` +
       `</div>`
     );
@@ -3245,7 +4804,9 @@
   function buildExampleDiagramHtml(p, ex, idx) {
     if (!p || p.isSql || !ex) return '';
     const lcNum = extractProblemLcNum(p);
-    const allowSecond = new Set([11, 42, 84, 54, 48, 200, 141, 226]).has(lcNum);
+    const allowSecond = new Set([
+      6, 11, 42, 48, 54, 84, 141, 149, 200, 226, 261, 310, 323, 332, 542, 587, 684, 699, 778, 785, 847, 973, 1368, 1547, 1631,
+    ]).has(lcNum);
     if (idx > 0 && !(idx === 1 && allowSecond)) return '';
 
     const vars = parseNamedAssignments(ex.input || '');
@@ -3254,7 +4815,7 @@
     const tags = new Set((p.tags || []).map((t) => String(t).toLowerCase()));
     const sig = String(p.starterCode?.python || '').toLowerCase();
 
-    // 1. Bespoke geometric bar / water / histogram diagrams
+    // 1. Bespoke geometric / visual interactive diagrams
     if (lcNum === 11) {
       const h = vars.height || (Array.isArray(tcArgs?.[0]) ? tcArgs[0] : null);
       if (idx === 1 && (!Array.isArray(h) || h.length < 3)) return '';
@@ -3272,6 +4833,56 @@
     if (lcNum === 120 && Array.isArray(vars.triangle)) {
       return renderTriangleSvg(vars.triangle);
     }
+    if (lcNum === 218) {
+      const b = vars.buildings || (Array.isArray(tcArgs?.[0]) ? tcArgs[0] : null);
+      return renderSkylineSvg(b, parsedOut);
+    }
+    if (lcNum === 699) {
+      const pos = vars.positions || (Array.isArray(tcArgs?.[0]) ? tcArgs[0] : null);
+      return renderFallingSquaresSvg(pos);
+    }
+    if ([149, 587, 973, 2013].includes(lcNum)) {
+      return renderCoordinatePlaneSvg(lcNum, vars, tcArgs);
+    }
+    if (lcNum === 17) {
+      const dig = vars.digits !== undefined ? vars.digits : tcArgs?.[0];
+      return renderPhoneKeypadSvg(dig);
+    }
+    if (lcNum === 6) {
+      return renderZigzagSvg(vars.s ?? tcArgs?.[0], vars.numRows ?? tcArgs?.[1]);
+    }
+    if (lcNum === 1547) {
+      return renderCutStickSvg(vars.n ?? tcArgs?.[0], vars.cuts ?? tcArgs?.[1]);
+    }
+    if (lcNum === 1235) {
+      return renderJobSchedulingSvg(vars.startTime ?? tcArgs?.[0], vars.endTime ?? tcArgs?.[1], vars.profit ?? tcArgs?.[2]);
+    }
+    if (lcNum === 1095) {
+      const mArr = vars.mountainArr || vars.array || tcArgs?.[1];
+      const tgt = vars.target !== undefined ? vars.target : tcArgs?.[0];
+      return renderMountainSvg(mArr, tgt);
+    }
+    if (lcNum === 853) {
+      const tgt = vars.target !== undefined ? vars.target : tcArgs?.[0];
+      const pos = vars.position || tcArgs?.[1];
+      const spd = vars.speed || tcArgs?.[2];
+      return renderCarFleetSvg(tgt, pos, spd);
+    }
+    if ((lcNum === 208 || lcNum === 211) && Array.isArray(tcArgs?.[0]) && Array.isArray(tcArgs?.[1])) {
+      const words = [];
+      tcArgs[0].forEach((op, i) => {
+        if ((op === 'insert' || op === 'addWord') && typeof tcArgs[1][i]?.[0] === 'string') {
+          words.push(tcArgs[1][i][0]);
+        }
+      });
+      return renderTrieSvg(words);
+    }
+    if (lcNum === 97) {
+      return renderInterleavingSvg(vars.s1 ?? tcArgs?.[0], vars.s2 ?? tcArgs?.[1], vars.s3 ?? tcArgs?.[2]);
+    }
+    if (lcNum === 729) {
+      return renderCalendarSvg(tcArgs);
+    }
 
     // 2. Stock price charts
     if ([121, 122, 123, 188, 309].includes(lcNum)) {
@@ -3286,29 +4897,50 @@
     }
 
     // 4. Graphs & coordinate MST
-    if ([133, 207, 210, 787, 1584].includes(lcNum) || Array.isArray(vars.flights) || Array.isArray(vars.prerequisites) || Array.isArray(vars.adjList)) {
-      const gHtml = renderGraphDiagramHtml(lcNum, vars);
+    if (
+      [133, 207, 210, 261, 310, 323, 332, 399, 684, 743, 785, 787, 815, 847, 1192, 1584, 2097].includes(lcNum) ||
+      Array.isArray(vars.flights) ||
+      Array.isArray(vars.prerequisites) ||
+      Array.isArray(vars.adjList) ||
+      Array.isArray(vars.times) ||
+      Array.isArray(vars.tickets) ||
+      Array.isArray(vars.connections) ||
+      Array.isArray(vars.routes)
+    ) {
+      const gHtml = renderGraphDiagramHtml(lcNum, vars, parsedOut);
       if (gHtml) return gHtml;
     }
 
     // 5. Binary Trees
-    if (sig.includes('treenode') || tags.has('binary tree') || tags.has('binary search tree') || Array.isArray(vars.root)) {
-      const tHtml = renderTreeDiagramHtml(lcNum, vars, parsedOut);
+    if (
+      [105, 106, 108, 173, 199].includes(lcNum) ||
+      sig.includes('treenode') ||
+      tags.has('binary tree') ||
+      tags.has('binary search tree') ||
+      Array.isArray(vars.root)
+    ) {
+      const tHtml = renderTreeDiagramHtml(lcNum, vars, parsedOut, tcArgs);
       if (tHtml) return tHtml;
     }
 
     // 6. Linked Lists
-    if (sig.includes('listnode') || tags.has('linked list') || Array.isArray(vars.head) || (Array.isArray(vars.list1) && Array.isArray(vars.list2))) {
+    if (
+      lcNum === 23 ||
+      sig.includes('listnode') ||
+      tags.has('linked list') ||
+      Array.isArray(vars.head) ||
+      (Array.isArray(vars.list1) && Array.isArray(vars.list2))
+    ) {
       const llHtml = renderLinkedListDiagramHtml(lcNum, vars, parsedOut);
       if (llHtml) return llHtml;
     }
 
     // 7. 2D Matrices, Grids & N-Queens
     if (
-      [48, 51, 54, 62, 63, 64, 73, 74, 79, 130, 200, 212, 221, 240, 286, 289, 329, 417, 695, 733, 778, 994, 1368, 1631, 36].includes(lcNum) ||
-      isMatrix2DVal(vars.matrix || vars.grid || vars.board || vars.obstacleGrid || vars.image)
+      [36, 48, 51, 52, 54, 62, 63, 64, 73, 74, 79, 130, 200, 212, 221, 240, 286, 289, 329, 417, 427, 542, 695, 733, 778, 909, 994, 1368, 1631].includes(lcNum) ||
+      isMatrix2DVal(vars.matrix || vars.grid || vars.board || vars.obstacleGrid || vars.image || vars.rooms || vars.mat)
     ) {
-      const mHtml = renderMatrixDiagramHtml(lcNum, vars, parsedOut);
+      const mHtml = renderMatrixDiagramHtml(lcNum, vars, parsedOut, tcArgs);
       if (mHtml) return mHtml;
     }
 
