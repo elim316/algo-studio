@@ -2235,15 +2235,16 @@
       else r--;
     }
     const waterH = Math.min(heights[bestL], heights[bestR]);
-    const W = 380;
-    const H = 192;
-    const padL = 36;
+    const W = 388;
+    const H = 194;
+    const padL = 34;
     const padR = 20;
     const padT = 22;
     const padB = 30;
-    const plotW = W - padL - padR;
+    const innerPadL = 16;
+    const plotW = W - padL - innerPadL - padR;
     const plotH = H - padT - padB;
-    const xOf = (idx) => padL + (n === 1 ? plotW / 2 : (idx / (n - 1)) * plotW);
+    const xOf = (idx) => padL + innerPadL + (n === 1 ? plotW / 2 : (idx / (n - 1)) * plotW);
     const yOf = (val) => padT + plotH - (val / maxH) * plotH;
     const baseY = yOf(0);
 
@@ -2288,7 +2289,7 @@
 
     return (
       `<div class="prob-example-diagram" data-diagram-kind="container-water">` +
-      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Container With Most Water diagram showing vertical walls and maximum water area ${bestArea}">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Container With Most Water diagram showing vertical walls and maximum water area ${bestArea}">` +
       gridSvg +
       waterRect +
       `<line x1="${padL}" y1="${padT - 4}" x2="${padL}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.3"></line>` +
@@ -2344,7 +2345,7 @@
 
     return (
       `<div class="prob-example-diagram" data-diagram-kind="trapping-rain">` +
-      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Trapping Rain Water elevation map trapping ${totalWater} units">` +
+      `<svg class="prob-diagram-svg" style="max-width:${Math.min(W, 400)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Trapping Rain Water elevation map trapping ${totalWater} units">` +
       cellsSvg +
       `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1.2"></line>` +
       `<line x1="${padL}" y1="${baseY}" x2="${padL + n * cell}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1.2"></line>` +
@@ -2405,7 +2406,7 @@
 
     return (
       `<div class="prob-example-diagram" data-diagram-kind="histogram">` +
-      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Largest rectangle in histogram with max area ${bestArea}">${svg}</svg>` +
+      `<svg class="prob-diagram-svg" style="max-width:${Math.min(W, 400)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Largest rectangle in histogram with max area ${bestArea}">${svg}</svg>` +
       `<div class="prob-diagram-caption">Largest rectangle spans indices ${bestL}..${bestR} (width ${bestR - bestL + 1} x height ${bestH} = ${bestArea})</div>` +
       `</div>`
     );
@@ -3027,7 +3028,7 @@
 
     return (
       `<div class="prob-example-diagram" data-diagram-kind="intervals">` +
-      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Interval number-line diagram">${svg}</svg>` +
+      `<svg class="prob-diagram-svg" style="max-width:${Math.min(W, 400)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Interval number-line diagram">${svg}</svg>` +
       `<div class="prob-diagram-caption">${hasMerged ? 'Top = input intervals, green bottom row = merged output' : 'Intervals plotted on a shared number line'}</div>` +
       `</div>`
     );
@@ -3080,7 +3081,7 @@
 
     return (
       `<div class="prob-example-diagram" data-diagram-kind="stock-chart">` +
-      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Stock prices chart">${ptsSvg}</svg>` +
+      `<svg class="prob-diagram-svg" style="max-width:${Math.min(W, 380)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Stock prices chart">${ptsSvg}</svg>` +
       `<div class="prob-diagram-caption">${bestProfit > 0 ? `Single-transaction best: buy day ${bestBuy + 1} (${prices[bestBuy]}), sell day ${bestSell + 1} (${prices[bestSell]}), profit = ${bestProfit}` : 'Prices trend strictly downward (max profit = 0)'}</div>` +
       `</div>`
     );
