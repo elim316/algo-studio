@@ -3256,6 +3256,7 @@
       const pt = posById.get(e.node.id);
       const isHi = e.isGood || hiVals.has(e.node.val) || rightMostIds.has(e.node.id);
       nodesSvg +=
+        (isHi ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="13.5" fill="var(--surface)"></circle>` : '') +
         `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="13.5" fill="${isHi ? 'rgba(2, 132, 199, 0.20)' : 'var(--surface)'}" stroke="${isHi ? 'var(--accent)' : 'var(--fg-muted)'}" stroke-width="${isHi ? '2' : '1.4'}"></circle>` +
         `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="${isHi ? '700' : '600'}" fill="${isHi ? 'var(--accent)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(e.node.val)}</text>`;
     });
@@ -4305,6 +4306,7 @@
       const isRoot = node === root;
       const r = isRoot ? 15 : 12;
       svg +=
+        (node.end ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${r}" fill="var(--surface)"></circle>` : '') +
         `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${r}" fill="${node.end ? 'rgba(21, 128, 61, 0.20)' : isRoot ? 'var(--surface-2)' : 'var(--surface)'}" stroke="${node.end ? 'var(--success)' : 'var(--fg-muted)'}" stroke-width="${node.end ? '2' : '1.3'}"></circle>` +
         (node.end ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${r - 3.2}" fill="none" stroke="var(--success)" stroke-width="0.9"></circle>` : '') +
         `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 3.5).toFixed(1)}" text-anchor="middle" font-size="${isRoot ? 9 : 11}" font-weight="${node.end ? '700' : '600'}" fill="${node.end ? 'var(--success)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(node.ch)}</text>`;
@@ -4426,6 +4428,7 @@
         const fill = isSrc ? 'rgba(2, 132, 199, 0.24)' : isDst ? 'rgba(21, 128, 61, 0.24)' : isTransfer ? 'rgba(217, 119, 6, 0.22)' : 'var(--surface)';
         const stroke = isSrc ? 'var(--accent)' : isDst ? 'var(--success)' : isTransfer ? 'var(--warn, #d97706)' : col;
         svg +=
+          `<circle cx="${cx}" cy="${y}" r="11" fill="var(--surface)"></circle>` +
           `<circle cx="${cx}" cy="${y}" r="11" fill="${fill}" stroke="${stroke}" stroke-width="${isSrc || isDst || isTransfer ? '2' : '1.3'}"></circle>` +
           `<text x="${cx}" y="${y + 3.5}" text-anchor="middle" font-size="9.5" font-weight="650" fill="var(--fg)" font-family="var(--font-mono)">${esc(st)}</text>`;
       });
@@ -4784,10 +4787,12 @@
       if (isStringNodes) {
         const pw = Math.max(36, String(id).length * 7.5 + 14);
         svg +=
+          `<rect x="${(pt.x - pw / 2).toFixed(1)}" y="${(pt.y - 12).toFixed(1)}" width="${pw.toFixed(1)}" height="24" rx="12" fill="var(--surface)"></rect>` +
           `<rect x="${(pt.x - pw / 2).toFixed(1)}" y="${(pt.y - 12).toFixed(1)}" width="${pw.toFixed(1)}" height="24" rx="12" fill="${fill}" stroke="${stroke}" stroke-width="${isAcc || isSuc ? '2' : '1.4'}"></rect>` +
           `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 3.5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="650" fill="${txtCol}" font-family="var(--font-mono)">${esc(id)}</text>`;
       } else {
         svg +=
+          `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="13.5" fill="var(--surface)"></circle>` +
           `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="13.5" fill="${fill}" stroke="${stroke}" stroke-width="${isAcc || isSuc || customCol ? '2' : '1.4'}"></circle>` +
           `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="650" fill="${txtCol}" font-family="var(--font-mono)">${esc(id)}</text>`;
       }
