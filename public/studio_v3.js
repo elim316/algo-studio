@@ -186,6 +186,64 @@
         height: auto;
       }
 
+      /* 6. Problem Statement & Example SVG Diagrams */
+      .prob-example-diagram {
+        margin: 4px 0 6px;
+        padding: 10px 10px 8px;
+        border: 1px solid var(--border-col);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        max-width: 100%;
+        overflow-x: auto;
+        box-sizing: border-box;
+      }
+      .prob-diagram-svg {
+        display: block;
+        width: 100%;
+        max-width: 440px;
+        height: auto;
+        margin: 0 auto;
+        font-family: var(--font-sans);
+      }
+      .prob-diagram-svg text {
+        font-variant-numeric: tabular-nums;
+      }
+      .prob-diagram-caption {
+        margin-top: 6px;
+        font-family: var(--font-sans);
+        font-size: 11px;
+        color: var(--fg-secondary);
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+      }
+      .prob-diagram-pair {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .prob-diagram-pair-col {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+      }
+      .prob-diagram-pair-label {
+        font-family: var(--font-sans);
+        font-size: 10.5px;
+        font-weight: 650;
+        color: var(--fg-secondary);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      .prob-diagram-pair-arrow {
+        font-size: 16px;
+        color: var(--fg-muted);
+        user-select: none;
+      }
+
       /* 2. Per-Problem Collapsible Visual Whiteboard Scratchpad */
       .whiteboard-card {
         display: none;
@@ -2064,10 +2122,1228 @@
   }
 
   /* ==========================================================================
+     6. PROBLEM STATEMENT & EXAMPLE SVG DIAGRAM ENGINE
+     Offline-first, theme-aware vector diagrams for LeetCode examples (LC 11
+     Container With Most Water, LC 42 Trapping Rain Water, LC 84 Histogram,
+     2D grids & transforms, Binary Trees, Linked Lists, Graphs, Intervals,
+     Stock Charts, Triangle, N-Queens, and MST Coordinates).
+     ========================================================================== */
+  function extractProblemLcNum(p) {
+    if (!p) return null;
+    if (Number.isInteger(p.lcNum)) return p.lcNum;
+    const m = String(p.leetcodeId || p.id || '').match(/(\d+)/);
+    return m ? Number(m[1]) : null;
+  }
+
+  function safeParseLiteral(raw) {
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    try {
+      return JSON.parse(trimmed);
+    } catch (_) {
+      try {
+        const normalized = trimmed
+          .replace(/\bNone\b/g, 'null')
+          .replace(/\bTrue\b/g, 'true')
+          .replace(/\bFalse\b/g, 'false')
+          .replace(/'([^'\\]*(\\.[^'\\]*)*)'/g, '"$1"');
+        return JSON.parse(normalized);
+      } catch (_2) {
+        return undefined;
+      }
+    }
+  }
+
+  function parseNamedAssignments(inputStr) {
+    const out = Object.create(null);
+    const s = String(inputStr || '');
+    let i = 0;
+    const n = s.length;
+    while (i < n) {
+      while (i < n && (s[i] === ' ' || s[i] === '\n' || s[i] === '\r' || s[i] === '\t' || s[i] === ',')) i++;
+      const startKey = i;
+      while (i < n && /[A-Za-z0-9_]/.test(s[i])) i++;
+      const key = s.slice(startKey, i);
+      while (i < n && /\s/.test(s[i])) i++;
+      if (!key || s[i] !== '=') {
+        while (i < n && s[i] !== ',') i++;
+        continue;
+      }
+      i++; // skip '='
+      while (i < n && /\s/.test(s[i])) i++;
+      const valStart = i;
+      let depth = 0;
+      let inStr = false;
+      let strCh = '';
+      while (i < n) {
+        const ch = s[i];
+        if (inStr) {
+          if (ch === '\\') { i += 2; continue; }
+          if (ch === strCh) inStr = false;
+        } else {
+          if (ch === '"' || ch === "'") { inStr = true; strCh = ch; }
+          else if (ch === '[' || ch === '{' || ch === '(') depth++;
+          else if (ch === ']' || ch === '}' || ch === ')') depth = Math.max(0, depth - 1);
+          else if (ch === ',' && depth === 0) break;
+        }
+        i++;
+      }
+      const valStr = s.slice(valStart, i).trim();
+      const parsed = safeParseLiteral(valStr);
+      if (parsed !== undefined && key !== '__proto__' && key !== 'constructor' && key !== 'prototype') {
+        out[key] = parsed;
+      }
+    }
+    return out;
+  }
+
+  function isNumArray(v) {
+    return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'number' && Number.isFinite(x));
+  }
+
+  function isMatrix2DVal(v) {
+    return (
+      Array.isArray(v) &&
+      v.length >= 2 &&
+      v.length <= 9 &&
+      Array.isArray(v[0]) &&
+      v[0].length >= 2 &&
+      v[0].length <= 9 &&
+      v.every((r) => Array.isArray(r) && r.length === v[0].length)
+    );
+  }
+
+  function renderContainerWaterSvg(heights) {
+    if (!isNumArray(heights) || heights.length < 2 || heights.length > 24) return '';
+    const n = heights.length;
+    const maxH = Math.max(1, ...heights);
+    let bestL = 0;
+    let bestR = n - 1;
+    let bestArea = 0;
+    let l = 0;
+    let r = n - 1;
+    while (l < r) {
+      const h = Math.min(heights[l], heights[r]);
+      const area = h * (r - l);
+      if (area > bestArea) {
+        bestArea = area;
+        bestL = l;
+        bestR = r;
+      }
+      if (heights[l] < heights[r]) l++;
+      else r--;
+    }
+    const waterH = Math.min(heights[bestL], heights[bestR]);
+    const W = 380;
+    const H = 192;
+    const padL = 36;
+    const padR = 20;
+    const padT = 22;
+    const padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const xOf = (idx) => padL + (n === 1 ? plotW / 2 : (idx / (n - 1)) * plotW);
+    const yOf = (val) => padT + plotH - (val / maxH) * plotH;
+    const baseY = yOf(0);
+
+    const stepTick = maxH <= 8 ? 1 : maxH <= 16 ? 2 : Math.ceil(maxH / 5);
+    let gridSvg = '';
+    for (let v = 0; v <= maxH; v += stepTick) {
+      const y = yOf(v);
+      gridSvg +=
+        `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border-col)" stroke-width="1" opacity="0.65"></line>` +
+        `<text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--fg-muted)" font-family="var(--font-mono)">${v}</text>`;
+    }
+
+    const wx1 = xOf(bestL);
+    const wx2 = xOf(bestR);
+    const wyTop = yOf(waterH);
+    const waterRect =
+      `<rect x="${wx1.toFixed(1)}" y="${wyTop.toFixed(1)}" width="${Math.max(0, wx2 - wx1).toFixed(1)}" height="${Math.max(0, baseY - wyTop).toFixed(1)}" fill="rgba(2, 132, 199, 0.24)" rx="2"></rect>` +
+      `<line x1="${wx1.toFixed(1)}" y1="${wyTop.toFixed(1)}" x2="${wx2.toFixed(1)}" y2="${wyTop.toFixed(1)}" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="4 3"></line>`;
+
+    let barsSvg = '';
+    for (let i = 0; i < n; i++) {
+      const x = xOf(i);
+      const y = yOf(heights[i]);
+      const isWall = i === bestL || i === bestR;
+      const stroke = isWall ? 'var(--danger, #dc2626)' : 'var(--fg)';
+      const sw = isWall ? '4.5' : '3';
+      const op = isWall ? '1' : '0.72';
+      barsSvg +=
+        `<line x1="${x.toFixed(1)}" y1="${baseY.toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" opacity="${op}"></line>` +
+        `<text x="${x.toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isWall ? '700' : '500'}" fill="${isWall ? 'var(--danger, #dc2626)' : 'var(--fg-secondary)'}" font-family="var(--font-mono)">${heights[i]}</text>` +
+        `<text x="${x.toFixed(1)}" y="${(baseY + 14).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isWall ? '700' : '400'}" fill="${isWall ? 'var(--danger, #dc2626)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${i}</text>`;
+    }
+
+    const badgeW = 132;
+    const rawMidX = (wx1 + wx2) / 2;
+    const badgeX = Math.max(padL + 4, Math.min(W - padR - badgeW - 4, rawMidX - badgeW / 2));
+    const badgeCenterX = badgeX + badgeW / 2;
+    const midY = Math.min(baseY - 12, Math.max(padT + 14, (wyTop + baseY) / 2 + 4));
+    const areaBadge =
+      `<rect x="${badgeX.toFixed(1)}" y="${(midY - 13).toFixed(1)}" width="${badgeW}" height="20" rx="5" fill="var(--surface)" fill-opacity="0.92" stroke="var(--accent)" stroke-width="1"></rect>` +
+      `<text x="${badgeCenterX.toFixed(1)}" y="${midY.toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="650" fill="var(--accent)" font-family="var(--font-mono)">${bestR - bestL} x ${waterH} = ${bestArea}</text>`;
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="container-water">` +
+      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Container With Most Water diagram showing vertical walls and maximum water area ${bestArea}">` +
+      gridSvg +
+      waterRect +
+      `<line x1="${padL}" y1="${padT - 4}" x2="${padL}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.3"></line>` +
+      `<line x1="${padL}" y1="${baseY.toFixed(1)}" x2="${W - padR + 4}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.3"></line>` +
+      barsSvg +
+      areaBadge +
+      `</svg>` +
+      `<div class="prob-diagram-caption">Optimal walls at index ${bestL} (height ${heights[bestL]}) and index ${bestR} (height ${heights[bestR]}), max area = ${bestArea}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderTrappingRainSvg(heights) {
+    if (!isNumArray(heights) || heights.length < 3 || heights.length > 24) return '';
+    const n = heights.length;
+    const maxH = Math.max(1, ...heights);
+    const leftMax = new Array(n).fill(0);
+    const rightMax = new Array(n).fill(0);
+    leftMax[0] = heights[0];
+    for (let i = 1; i < n; i++) leftMax[i] = Math.max(leftMax[i - 1], heights[i]);
+    rightMax[n - 1] = heights[n - 1];
+    for (let i = n - 2; i >= 0; i--) rightMax[i] = Math.max(rightMax[i + 1], heights[i]);
+    const water = heights.map((h, i) => Math.max(0, Math.min(leftMax[i], rightMax[i]) - h));
+    const totalWater = water.reduce((a, b) => a + b, 0);
+
+    const cell = Math.min(26, Math.floor(320 / n));
+    const padL = 32;
+    const padT = 16;
+    const padB = 26;
+    const W = padL + n * cell + 16;
+    const H = padT + maxH * cell + padB;
+    const baseY = padT + maxH * cell;
+
+    let cellsSvg = '';
+    for (let r = 0; r <= maxH; r++) {
+      const y = baseY - r * cell;
+      cellsSvg +=
+        `<line x1="${padL}" y1="${y}" x2="${padL + n * cell}" y2="${y}" stroke="var(--border-col)" stroke-width="0.8" opacity="0.55"></line>` +
+        `<text x="${padL - 7}" y="${y + 3.5}" text-anchor="end" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${r}</text>`;
+    }
+    for (let i = 0; i < n; i++) {
+      const x = padL + i * cell;
+      const barH = heights[i] * cell;
+      if (barH > 0) {
+        cellsSvg += `<rect x="${x + 1}" y="${baseY - barH}" width="${cell - 2}" height="${barH}" fill="var(--fg)" opacity="0.78" rx="1.5"></rect>`;
+      }
+      if (water[i] > 0) {
+        const wH = water[i] * cell;
+        cellsSvg += `<rect x="${x + 1}" y="${baseY - barH - wH}" width="${cell - 2}" height="${wH}" fill="rgba(2, 132, 199, 0.36)" stroke="var(--accent)" stroke-width="1" rx="1.5"></rect>`;
+      }
+      cellsSvg += `<text x="${x + cell / 2}" y="${baseY + 14}" text-anchor="middle" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${i}</text>`;
+    }
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="trapping-rain">` +
+      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Trapping Rain Water elevation map trapping ${totalWater} units">` +
+      cellsSvg +
+      `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1.2"></line>` +
+      `<line x1="${padL}" y1="${baseY}" x2="${padL + n * cell}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1.2"></line>` +
+      `</svg>` +
+      `<div class="prob-diagram-caption">Dark bars = elevation height, blue blocks = ${totalWater} units of trapped rain water</div>` +
+      `</div>`
+    );
+  }
+
+  function renderHistogramSvg(heights) {
+    if (!isNumArray(heights) || heights.length < 2 || heights.length > 20) return '';
+    const n = heights.length;
+    const maxH = Math.max(1, ...heights);
+    let bestArea = 0;
+    let bestL = 0;
+    let bestR = 0;
+    let bestH = 0;
+    for (let i = 0; i < n; i++) {
+      let minH = heights[i];
+      for (let j = i; j < n; j++) {
+        minH = Math.min(minH, heights[j]);
+        const area = minH * (j - i + 1);
+        if (area > bestArea) {
+          bestArea = area;
+          bestL = i;
+          bestR = j;
+          bestH = minH;
+        }
+      }
+    }
+    const barW = Math.min(40, Math.floor(300 / n));
+    const padL = 34;
+    const padT = 20;
+    const padB = 26;
+    const plotH = 120;
+    const W = padL + n * barW + 18;
+    const H = padT + plotH + padB;
+    const baseY = padT + plotH;
+    const hPx = (v) => (v / maxH) * plotH;
+
+    let svg = '';
+    for (let i = 0; i < n; i++) {
+      const x = padL + i * barW;
+      const bh = hPx(heights[i]);
+      svg +=
+        `<rect x="${x + 2}" y="${(baseY - bh).toFixed(1)}" width="${barW - 4}" height="${bh.toFixed(1)}" fill="var(--surface-2)" stroke="var(--border-col)" stroke-width="1.2" rx="2"></rect>` +
+        `<text x="${(x + barW / 2).toFixed(1)}" y="${(baseY - bh - 5).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--fg-secondary)" font-family="var(--font-mono)">${heights[i]}</text>` +
+        `<text x="${(x + barW / 2).toFixed(1)}" y="${baseY + 14}" text-anchor="middle" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${i}</text>`;
+    }
+    const rx = padL + bestL * barW + 2;
+    const rw = (bestR - bestL + 1) * barW - 4;
+    const rh = hPx(bestH);
+    const ry = baseY - rh;
+    svg +=
+      `<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" fill="rgba(2, 132, 199, 0.26)" stroke="var(--accent)" stroke-width="2" rx="2"></rect>` +
+      `<text x="${(rx + rw / 2).toFixed(1)}" y="${(ry + rh / 2 + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${bestArea}</text>` +
+      `<line x1="${padL}" y1="${baseY}" x2="${padL + n * barW}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1.2"></line>`;
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="histogram">` +
+      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Largest rectangle in histogram with max area ${bestArea}">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Largest rectangle spans indices ${bestL}..${bestR} (width ${bestR - bestL + 1} x height ${bestH} = ${bestArea})</div>` +
+      `</div>`
+    );
+  }
+
+  function renderMatrixSvgCore(grid, opts = {}) {
+    const R = grid.length;
+    const C = grid[0].length;
+    const cell = opts.cellSize || (Math.max(R, C) >= 7 ? 24 : Math.max(R, C) >= 5 ? 30 : 36);
+    const padX = opts.padX || 12;
+    const padY = opts.padY || 12;
+    const W = padX * 2 + C * cell;
+    const H = padY * 2 + R * cell;
+    let body = '';
+
+    for (let r = 0; r < R; r++) {
+      for (let c = 0; c < C; c++) {
+        const x = padX + c * cell;
+        const y = padY + r * cell;
+        const val = grid[r][c];
+        const sVal = String(val);
+        let fill = 'var(--surface-2)';
+        let stroke = 'var(--border-col)';
+        let txtCol = 'var(--fg)';
+        let fw = '500';
+
+        if (opts.mode === 'islands') {
+          if (sVal === '1') {
+            fill = 'rgba(21, 128, 61, 0.22)';
+            stroke = 'var(--success)';
+            txtCol = 'var(--success)';
+            fw = '700';
+          } else {
+            fill = 'rgba(2, 132, 199, 0.08)';
+            txtCol = 'var(--fg-muted)';
+          }
+        } else if (opts.mode === 'oranges') {
+          if (sVal === '2') {
+            fill = 'rgba(220, 38, 38, 0.22)';
+            stroke = 'var(--danger, #dc2626)';
+            txtCol = 'var(--danger, #dc2626)';
+            fw = '700';
+          } else if (sVal === '1') {
+            fill = 'rgba(217, 119, 6, 0.22)';
+            stroke = 'var(--warn, #d97706)';
+            txtCol = 'var(--warn, #b45309)';
+            fw = '700';
+          } else {
+            txtCol = 'var(--fg-muted)';
+          }
+        } else if (opts.mode === 'obstacle') {
+          if (sVal === '1') {
+            fill = 'var(--fg)';
+            txtCol = 'var(--surface)';
+            fw = '700';
+          }
+        } else if (opts.mode === 'zeroes' && sVal === '0') {
+          fill = 'rgba(220, 38, 38, 0.16)';
+          stroke = 'var(--danger, #dc2626)';
+          txtCol = 'var(--danger, #dc2626)';
+          fw = '700';
+        } else if (opts.mode === 'queens') {
+          fill = (r + c) % 2 === 0 ? 'var(--surface)' : 'var(--surface-2)';
+          if (sVal === 'Q') {
+            fill = 'rgba(2, 132, 199, 0.20)';
+            stroke = 'var(--accent)';
+            txtCol = 'var(--accent)';
+            fw = '700';
+          }
+        } else if (opts.mode === 'flood' && opts.accentVal !== undefined && sVal === String(opts.accentVal)) {
+          fill = 'rgba(2, 132, 199, 0.20)';
+          stroke = 'var(--accent)';
+          txtCol = 'var(--accent)';
+          fw = '700';
+        }
+
+        if (opts.highlightSet && opts.highlightSet.has(`${r},${c}`)) {
+          fill = 'rgba(2, 132, 199, 0.22)';
+          stroke = 'var(--accent)';
+          txtCol = 'var(--accent)';
+          fw = '700';
+        }
+
+        body +=
+          `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" fill="${fill}" stroke="${stroke}" stroke-width="1" rx="3"></rect>` +
+          `<text x="${x + cell / 2}" y="${y + cell / 2 + 4}" text-anchor="middle" font-size="${cell <= 24 ? 10 : 12}" font-weight="${fw}" fill="${txtCol}" font-family="var(--font-mono)">${esc(sVal === '.' && opts.mode === 'queens' ? '' : sVal)}</text>`;
+      }
+    }
+
+    if (opts.mode === 'sudoku' && R === 9 && C === 9) {
+      for (let k = 0; k <= 9; k += 3) {
+        const px = padX + k * cell;
+        const py = padY + k * cell;
+        body +=
+          `<line x1="${px}" y1="${padY}" x2="${px}" y2="${padY + 9 * cell}" stroke="var(--fg)" stroke-width="1.8"></line>` +
+          `<line x1="${padX}" y1="${py}" x2="${padX + 9 * cell}" y2="${py}" stroke="var(--fg)" stroke-width="1.8"></line>`;
+      }
+    }
+
+    if (opts.spiralOverlay) {
+      const pts = [];
+      let top = 0, bottom = R - 1, left = 0, right = C - 1;
+      while (top <= bottom && left <= right) {
+        for (let c = left; c <= right; c++) pts.push([top, c]);
+        top++;
+        for (let r = top; r <= bottom; r++) pts.push([r, right]);
+        right--;
+        if (top <= bottom) {
+          for (let c = right; c >= left; c--) pts.push([bottom, c]);
+          bottom--;
+        }
+        if (left <= right) {
+          for (let r = bottom; r >= top; r--) pts.push([r, left]);
+          left++;
+        }
+      }
+      const d = pts.map(([r, c], idx) => `${idx === 0 ? 'M' : 'L'} ${(padX + c * cell + cell / 2).toFixed(1)} ${(padY + r * cell + cell / 2).toFixed(1)}`).join(' ');
+      const spiralMarkerId = `prob-spiral-arr-${R}x${C}-${pts.length}`;
+      body +=
+        `<defs><marker id="${spiralMarkerId}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path></marker></defs>` +
+        `<path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-opacity="0.72" marker-end="url(#${spiralMarkerId})"></path>`;
+    }
+
+    if (opts.pacificLabels) {
+      body +=
+        `<text x="${W / 2}" y="9" text-anchor="middle" font-size="9.5" font-weight="650" fill="var(--accent)">Pacific Ocean</text>` +
+        `<text x="${W / 2}" y="${H - 3}" text-anchor="middle" font-size="9.5" font-weight="650" fill="var(--success)">Atlantic Ocean</text>`;
+    }
+
+    const maxW = Math.min(W, opts.maxWidth || 320);
+    return `<svg class="prob-diagram-svg" style="max-width:${maxW}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.aria || '2D grid diagram')}">${body}</svg>`;
+  }
+
+  function renderMatrixDiagramHtml(lcNum, vars, parsedOut) {
+    if (lcNum === 62 && typeof vars.m === 'number' && typeof vars.n === 'number') {
+      const R = Math.min(6, Math.max(2, vars.m));
+      const C = Math.min(8, Math.max(2, vars.n));
+      const grid = Array.from({ length: R }, (_, r) =>
+        Array.from({ length: C }, (_, c) => (r === 0 && c === 0 ? 'S' : r === R - 1 && c === C - 1 ? 'E' : ''))
+      );
+      const hi = new Set(['0,0', `${R - 1},${C - 1}`]);
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="grid">` +
+        renderMatrixSvgCore(grid, { highlightSet: hi, aria: `${R} by ${C} Unique Paths grid` }) +
+        `<div class="prob-diagram-caption">${R} x ${C} grid from Start (S) to Finish (E), moving only right or down</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 51 && typeof vars.n === 'number') {
+      const N = Math.min(6, Math.max(4, vars.n));
+      let board = null;
+      if (Array.isArray(parsedOut) && Array.isArray(parsedOut[0]) && parsedOut[0].length === N) {
+        board = parsedOut[0].map((row) => String(row).split(''));
+      } else if (N === 4) {
+        board = ['..Q.', 'Q...', '...Q', '.Q..'].map((r) => r.split(''));
+      }
+      if (!board) return '';
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="n-queens">` +
+        renderMatrixSvgCore(board, { mode: 'queens', aria: `${N}-Queens valid board layout` }) +
+        `<div class="prob-diagram-caption">One valid ${N}-Queens placement with no attacking rows, columns, or diagonals</div>` +
+        `</div>`
+      );
+    }
+
+    const grid = vars.matrix || vars.grid || vars.board || vars.obstacleGrid || vars.heights || vars.image;
+    if (!isMatrix2DVal(grid)) return '';
+
+    if (lcNum === 54) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="spiral-matrix">` +
+        renderMatrixSvgCore(grid, { spiralOverlay: true, aria: 'Spiral Matrix traversal path' }) +
+        `<div class="prob-diagram-caption">Clockwise spiral traversal order through all ${grid.length * grid[0].length} cells</div>` +
+        `</div>`
+      );
+    }
+
+    if ((lcNum === 48 || lcNum === 73 || lcNum === 733 || lcNum === 289) && isMatrix2DVal(parsedOut)) {
+      const mode = lcNum === 73 ? 'zeroes' : lcNum === 733 ? 'flood' : '';
+      const accentVal = lcNum === 733 ? vars.color : undefined;
+      const caption = lcNum === 48
+        ? '90-degree clockwise in-place rotation'
+        : lcNum === 73
+        ? 'Rows and columns containing a 0 are set to 0'
+        : lcNum === 733
+        ? `Flood fill from (${vars.sr ?? 0}, ${vars.sc ?? 0}) to colour ${vars.color ?? 2}`
+        : 'Next generation state update';
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="matrix-transform">` +
+        `<div class="prob-diagram-pair">` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Before</span>${renderMatrixSvgCore(grid, { mode, cellSize: 30, maxWidth: 160 })}</div>` +
+        `<span class="prob-diagram-pair-arrow" aria-hidden="true">&#8594;</span>` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">After</span>${renderMatrixSvgCore(parsedOut, { mode, accentVal, cellSize: 30, maxWidth: 160 })}</div>` +
+        `</div>` +
+        `<div class="prob-diagram-caption">${caption}</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 64) {
+      const R = grid.length;
+      const C = grid[0].length;
+      const dp = Array.from({ length: R }, () => new Array(C).fill(0));
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          const v = Number(grid[r][c]) || 0;
+          if (r === 0 && c === 0) dp[r][c] = v;
+          else if (r === 0) dp[r][c] = dp[r][c - 1] + v;
+          else if (c === 0) dp[r][c] = dp[r - 1][c] + v;
+          else dp[r][c] = Math.min(dp[r - 1][c], dp[r][c - 1]) + v;
+        }
+      }
+      const hi = new Set();
+      let r = R - 1, c = C - 1;
+      hi.add(`${r},${c}`);
+      while (r > 0 || c > 0) {
+        if (r === 0) c--;
+        else if (c === 0) r--;
+        else if (dp[r - 1][c] <= dp[r][c - 1]) r--;
+        else c--;
+        hi.add(`${r},${c}`);
+      }
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="min-path-grid">` +
+        renderMatrixSvgCore(grid, { highlightSet: hi, aria: 'Minimum Path Sum grid' }) +
+        `<div class="prob-diagram-caption">Highlighted path achieves minimum sum = ${dp[R - 1][C - 1]}</div>` +
+        `</div>`
+      );
+    }
+
+    if (lcNum === 417) {
+      const hi = new Set();
+      if (Array.isArray(parsedOut)) {
+        for (const pair of parsedOut) {
+          if (Array.isArray(pair) && pair.length === 2) hi.add(`${pair[0]},${pair[1]}`);
+        }
+      }
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="pacific-atlantic">` +
+        renderMatrixSvgCore(grid, { highlightSet: hi, pacificLabels: true, padY: 16, aria: 'Pacific Atlantic Water Flow heights grid' }) +
+        `<div class="prob-diagram-caption">Highlighted cells can drain to both Pacific (top/left) and Atlantic (bottom/right)</div>` +
+        `</div>`
+      );
+    }
+
+    const mode = lcNum === 200 || lcNum === 695
+      ? 'islands'
+      : lcNum === 994
+      ? 'oranges'
+      : lcNum === 63
+      ? 'obstacle'
+      : lcNum === 36
+      ? 'sudoku'
+      : '';
+    const caption = mode === 'islands'
+      ? 'Green = land ("1"), muted = water ("0")'
+      : mode === 'oranges'
+      ? 'Red = rotten (2), amber = fresh (1), empty = 0'
+      : mode === 'obstacle'
+      ? 'Dark cell = obstacle (1)'
+      : `${grid.length} x ${grid[0].length} input grid`;
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="grid">` +
+      renderMatrixSvgCore(grid, { mode, aria: `${grid.length} by ${grid[0].length} matrix diagram` }) +
+      `<div class="prob-diagram-caption">${caption}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderTriangleSvg(rows) {
+    if (!Array.isArray(rows) || rows.length < 2 || rows.length > 7) return '';
+    if (!rows.every((r, i) => Array.isArray(r) && r.length === i + 1)) return '';
+    const n = rows.length;
+    const dp = rows.map((r) => r.map((v) => Number(v) || 0));
+    const choice = Array.from({ length: n }, (_, i) => new Array(i + 1).fill(0));
+    for (let r = n - 2; r >= 0; r--) {
+      for (let c = 0; c <= r; c++) {
+        if (dp[r + 1][c] <= dp[r + 1][c + 1]) {
+          dp[r][c] += dp[r + 1][c];
+          choice[r][c] = c;
+        } else {
+          dp[r][c] += dp[r + 1][c + 1];
+          choice[r][c] = c + 1;
+        }
+      }
+    }
+    const pathSet = new Set(['0,0']);
+    let col = 0;
+    for (let r = 0; r < n - 1; r++) {
+      col = choice[r][col];
+      pathSet.add(`${r + 1},${col}`);
+    }
+    const gapX = 42;
+    const gapY = 38;
+    const W = Math.max(220, n * gapX + 44);
+    const H = n * gapY + 24;
+    let svg = '';
+    for (let r = 0; r < n; r++) {
+      const rowW = (r + 1) * gapX;
+      const startX = (W - rowW) / 2 + gapX / 2;
+      const y = 24 + r * gapY;
+      for (let c = 0; c <= r; c++) {
+        const x = startX + c * gapX;
+        const onPath = pathSet.has(`${r},${c}`);
+        svg +=
+          `<rect x="${(x - 15).toFixed(1)}" y="${(y - 13).toFixed(1)}" width="30" height="26" rx="6" fill="${onPath ? 'rgba(2, 132, 199, 0.22)' : 'var(--surface-2)'}" stroke="${onPath ? 'var(--accent)' : 'var(--border-col)'}" stroke-width="${onPath ? '1.8' : '1.1'}"></rect>` +
+          `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="${onPath ? '700' : '500'}" fill="${onPath ? 'var(--accent)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(rows[r][c])}</text>`;
+      }
+    }
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="triangle">` +
+      `<svg class="prob-diagram-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Triangle minimum path sum ${dp[0][0]}">${svg}</svg>` +
+      `<div class="prob-diagram-caption">Minimum top-to-bottom path sum = ${dp[0][0]}</div>` +
+      `</div>`
+    );
+  }
+
+  function buildLeetCodeTreeFromLevelOrder(arr) {
+    if (!Array.isArray(arr) || !arr.length || arr[0] === null || arr[0] === undefined) return null;
+    let nextId = 1;
+    const root = { id: nextId++, val: arr[0], left: null, right: null };
+    const queue = [root];
+    let i = 1;
+    while (queue.length && i < arr.length && nextId <= 31) {
+      const cur = queue.shift();
+      if (i < arr.length) {
+        if (arr[i] !== null && arr[i] !== undefined) {
+          cur.left = { id: nextId++, val: arr[i], left: null, right: null };
+          queue.push(cur.left);
+        }
+        i++;
+      }
+      if (i < arr.length) {
+        if (arr[i] !== null && arr[i] !== undefined) {
+          cur.right = { id: nextId++, val: arr[i], left: null, right: null };
+          queue.push(cur.right);
+        }
+        i++;
+      }
+    }
+    return root;
+  }
+
+  function renderSingleTreeSvg(arr, opts = {}) {
+    const root = buildLeetCodeTreeFromLevelOrder(arr);
+    if (!root) return '';
+    const nodes = [];
+    const edges = [];
+    let maxDepth = 0;
+    let slot = 0;
+    function assign(node, depth, maxSoFar) {
+      if (!node) return;
+      maxDepth = Math.max(maxDepth, depth);
+      const isGood = opts.markGood && Number(node.val) >= maxSoFar;
+      const nextMax = Math.max(maxSoFar, Number(node.val));
+      assign(node.left, depth + 1, nextMax);
+      const entry = { node, depth, slot: slot++, isGood };
+      nodes.push(entry);
+      if (node.left) edges.push([node, node.left]);
+      if (node.right) edges.push([node, node.right]);
+      assign(node.right, depth + 1, nextMax);
+    }
+    assign(root, 0, -Infinity);
+
+    const posById = new Map();
+    const stepX = Math.max(28, Math.min(44, Math.floor(280 / Math.max(1, nodes.length))));
+    const stepY = 46;
+    const padX = 24;
+    const padY = 22;
+    const W = Math.max(150, (nodes.length - 1) * stepX + padX * 2);
+    const H = maxDepth * stepY + padY * 2 + 6;
+    nodes.forEach((e) => {
+      posById.set(e.node.id, { x: padX + e.slot * stepX, y: padY + e.depth * stepY });
+    });
+
+    const hiVals = opts.highlightVals || new Set();
+    let edgesSvg = '';
+    edges.forEach(([a, b]) => {
+      const p1 = posById.get(a.id);
+      const p2 = posById.get(b.id);
+      if (p1 && p2) {
+        edgesSvg += `<line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.4" opacity="0.72"></line>`;
+      }
+    });
+
+    let nodesSvg = '';
+    nodes.forEach((e) => {
+      const pt = posById.get(e.node.id);
+      const isHi = e.isGood || hiVals.has(e.node.val);
+      nodesSvg +=
+        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="13.5" fill="${isHi ? 'rgba(2, 132, 199, 0.20)' : 'var(--surface)'}" stroke="${isHi ? 'var(--accent)' : 'var(--fg-muted)'}" stroke-width="${isHi ? '2' : '1.4'}"></circle>` +
+        `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="${isHi ? '700' : '600'}" fill="${isHi ? 'var(--accent)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(e.node.val)}</text>`;
+    });
+
+    const maxW = Math.min(W, opts.maxWidth || 340);
+    return `<svg class="prob-diagram-svg" style="max-width:${maxW}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.aria || 'Binary tree diagram')}">${edgesSvg}${nodesSvg}</svg>`;
+  }
+
+  function renderTreeDiagramHtml(lcNum, vars, parsedOut) {
+    if (lcNum === 100 && Array.isArray(vars.p) && Array.isArray(vars.q)) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="tree-pair">` +
+        `<div class="prob-diagram-pair">` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Tree p</span>${renderSingleTreeSvg(vars.p, { maxWidth: 165 })}</div>` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Tree q</span>${renderSingleTreeSvg(vars.q, { maxWidth: 165 })}</div>` +
+        `</div>` +
+        `</div>`
+      );
+    }
+    if (lcNum === 572 && Array.isArray(vars.root) && Array.isArray(vars.subRoot)) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="tree-pair">` +
+        `<div class="prob-diagram-pair">` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">root</span>${renderSingleTreeSvg(vars.root, { maxWidth: 185 })}</div>` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">subRoot</span>${renderSingleTreeSvg(vars.subRoot, { maxWidth: 140 })}</div>` +
+        `</div>` +
+        `</div>`
+      );
+    }
+    const rootArr = vars.root;
+    if (!Array.isArray(rootArr) || !rootArr.length || rootArr.length > 31) return '';
+
+    if (lcNum === 226 && Array.isArray(parsedOut) && parsedOut.length) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="tree-transform">` +
+        `<div class="prob-diagram-pair">` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Before</span>${renderSingleTreeSvg(rootArr, { maxWidth: 170 })}</div>` +
+        `<span class="prob-diagram-pair-arrow" aria-hidden="true">&#8594;</span>` +
+        `<div class="prob-diagram-pair-col"><span class="prob-diagram-pair-label">Inverted</span>${renderSingleTreeSvg(parsedOut, { maxWidth: 170 })}</div>` +
+        `</div>` +
+        `</div>`
+      );
+    }
+
+    const highlightVals = new Set();
+    if ((lcNum === 235 || lcNum === 236) && vars.p !== undefined && vars.q !== undefined) {
+      highlightVals.add(vars.p);
+      highlightVals.add(vars.q);
+    }
+    const markGood = lcNum === 1448;
+    const caption = markGood
+      ? 'Highlighted nodes are good nodes (no ancestor has a greater value)'
+      : highlightVals.size
+      ? `Highlighted target nodes: p = ${vars.p}, q = ${vars.q}`
+      : '';
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="tree">` +
+      renderSingleTreeSvg(rootArr, { highlightVals, markGood, aria: 'Binary tree example diagram' }) +
+      (caption ? `<div class="prob-diagram-caption">${esc(caption)}</div>` : '') +
+      `</div>`
+    );
+  }
+
+  function renderSingleLinkedListSvg(vals, opts = {}) {
+    if (!Array.isArray(vals) || !vals.length || vals.length > 12) return '';
+    const n = vals.length;
+    const boxW = 36;
+    const boxH = 26;
+    const gap = 22;
+    const padX = 14;
+    const padY = 14;
+    const hasCycle = Number.isInteger(opts.cyclePos) && opts.cyclePos >= 0 && opts.cyclePos < n;
+    const tailExtra = hasCycle ? 22 : 42;
+    const W = padX * 2 + n * boxW + (n - 1) * gap + tailExtra;
+    const H = hasCycle ? 80 : 54;
+    const y = padY;
+    const midY = y + boxH / 2;
+    const markerId = `prob-ll-arr-${Math.abs(opts.uid || 1)}`;
+
+    let svg =
+      `<defs><marker id="${markerId}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--fg-muted)"></path></marker></defs>`;
+
+    for (let i = 0; i < n; i++) {
+      const x = padX + i * (boxW + gap);
+      const isCycleTarget = hasCycle && i === opts.cyclePos;
+      const isRemoved = Number.isInteger(opts.removeIdx) && i === opts.removeIdx;
+      const fill = isRemoved
+        ? 'rgba(220, 38, 38, 0.16)'
+        : isCycleTarget
+        ? 'rgba(2, 132, 199, 0.18)'
+        : 'var(--surface-2)';
+      const stroke = isRemoved ? 'var(--danger, #dc2626)' : isCycleTarget ? 'var(--accent)' : 'var(--border-col)';
+      const txtCol = isRemoved ? 'var(--danger, #dc2626)' : isCycleTarget ? 'var(--accent)' : 'var(--fg)';
+
+      svg +=
+        `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${isCycleTarget || isRemoved ? '1.8' : '1.2'}"></rect>` +
+        `<text x="${x + boxW / 2}" y="${midY + 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="${txtCol}" font-family="var(--font-mono)">${esc(vals[i])}</text>`;
+      if (i < n - 1) {
+        svg += `<line x1="${x + boxW}" y1="${midY}" x2="${x + boxW + gap - 2}" y2="${midY}" stroke="var(--fg-muted)" stroke-width="1.3" marker-end="url(#${markerId})"></line>`;
+      }
+    }
+
+    const lastX = padX + (n - 1) * (boxW + gap) + boxW;
+    if (hasCycle) {
+      const targetX = padX + opts.cyclePos * (boxW + gap) + boxW / 2;
+      const loopY = y + boxH + 26;
+      svg +=
+        `<defs><marker id="${markerId}-cyc" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path></marker></defs>` +
+        `<path d="M ${lastX} ${midY} L ${lastX + 10} ${midY} Q ${lastX + 14} ${loopY}, ${lastX - 2} ${loopY} L ${targetX + 8} ${loopY} Q ${targetX} ${loopY}, ${targetX} ${y + boxH + 2}" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#${markerId}-cyc)"></path>`;
+    } else {
+      svg +=
+        `<line x1="${lastX}" y1="${midY}" x2="${lastX + 14}" y2="${midY}" stroke="var(--fg-muted)" stroke-width="1.2" marker-end="url(#${markerId})"></line>` +
+        `<text x="${lastX + 28}" y="${midY + 3.5}" text-anchor="middle" font-size="10" fill="var(--fg-muted)" font-family="var(--font-mono)">null</text>`;
+    }
+
+    return `<svg class="prob-diagram-svg" style="max-width:${Math.min(W, 400)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Linked list diagram">${svg}</svg>`;
+  }
+
+  function renderLinkedListDiagramHtml(lcNum, vars, parsedOut) {
+    if (lcNum === 21 && Array.isArray(vars.list1) && Array.isArray(vars.list2)) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="linked-list-merge">` +
+        `<div style="display:flex; flex-direction:column; gap:4px; align-items:center;">` +
+        `<div class="prob-diagram-pair-label">list1</div>${renderSingleLinkedListSvg(vars.list1, { uid: 211 })}` +
+        `<div class="prob-diagram-pair-label">list2</div>${renderSingleLinkedListSvg(vars.list2, { uid: 212 })}` +
+        (Array.isArray(parsedOut) && parsedOut.length ? `<div class="prob-diagram-pair-label">Merged</div>${renderSingleLinkedListSvg(parsedOut, { uid: 213 })}` : '') +
+        `</div></div>`
+      );
+    }
+    const head = vars.head || vars.l1;
+    if (!Array.isArray(head) || !head.length || head.length > 12) return '';
+    if (lcNum === 141 && Number.isInteger(vars.pos)) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="linked-list-cycle">` +
+        renderSingleLinkedListSvg(head, { cyclePos: vars.pos, uid: 141 }) +
+        `<div class="prob-diagram-caption">${vars.pos >= 0 ? `Tail loops back to node index ${vars.pos} (value ${head[vars.pos]})` : 'No cycle (tail points to null)'}</div>` +
+        `</div>`
+      );
+    }
+    if (lcNum === 19 && Number.isInteger(vars.n) && vars.n >= 1 && vars.n <= head.length) {
+      const remIdx = head.length - vars.n;
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="linked-list-remove">` +
+        renderSingleLinkedListSvg(head, { removeIdx: remIdx, uid: 19 }) +
+        `<div class="prob-diagram-caption">Highlighted node (value ${head[remIdx]}) is removed (${vars.n} from end)</div>` +
+        `</div>`
+      );
+    }
+    if ((lcNum === 206 || lcNum === 143 || lcNum === 92 || lcNum === 25 || lcNum === 61) && Array.isArray(parsedOut) && parsedOut.length) {
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="linked-list-transform">` +
+        `<div style="display:flex; flex-direction:column; gap:4px; align-items:center;">` +
+        `<div class="prob-diagram-pair-label">Before</div>${renderSingleLinkedListSvg(head, { uid: lcNum * 10 + 1 })}` +
+        `<div class="prob-diagram-pair-label">After</div>${renderSingleLinkedListSvg(parsedOut, { uid: lcNum * 10 + 2 })}` +
+        `</div></div>`
+      );
+    }
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="linked-list">` +
+      renderSingleLinkedListSvg(head, { uid: lcNum || 1 }) +
+      `</div>`
+    );
+  }
+
+  function renderIntervalsSvg(intervals, newInterval, mergedOut) {
+    if (!Array.isArray(intervals) || !intervals.length || intervals.length > 10) return '';
+    if (!intervals.every((iv) => Array.isArray(iv) && iv.length === 2 && typeof iv[0] === 'number' && typeof iv[1] === 'number')) return '';
+    const allIvs = [...intervals];
+    const hasNew = Array.isArray(newInterval) && newInterval.length === 2;
+    if (hasNew) allIvs.push(newInterval);
+    const hasMerged = Array.isArray(mergedOut) && mergedOut.length > 0 && mergedOut.every((iv) => Array.isArray(iv) && iv.length === 2);
+    if (hasMerged) allIvs.push(...mergedOut);
+
+    const minV = Math.min(...allIvs.map((iv) => iv[0]));
+    const maxV = Math.max(...allIvs.map((iv) => iv[1]));
+    const span = Math.max(1, maxV - minV);
+    const W = 380;
+    const padL = 22;
+    const padR = 22;
+    const plotW = W - padL - padR;
+    const xOf = (v) => padL + ((v - minV) / span) * plotW;
+
+    const inputRows = intervals.length + (hasNew ? 1 : 0);
+    const rowH = 20;
+    const topPad = 14;
+    const mergedSectionY = topPad + inputRows * rowH + 14;
+    const H = hasMerged ? mergedSectionY + 46 : topPad + inputRows * rowH + 26;
+
+    let svg = '';
+    intervals.forEach((iv, i) => {
+      const y = topPad + i * rowH;
+      const x1 = xOf(iv[0]);
+      const x2 = Math.max(x1 + 10, xOf(iv[1]));
+      svg +=
+        `<rect x="${x1.toFixed(1)}" y="${y}" width="${(x2 - x1).toFixed(1)}" height="14" rx="4" fill="var(--surface-2)" stroke="var(--fg-muted)" stroke-width="1.2"></rect>` +
+        `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${y + 10.5}" text-anchor="middle" font-size="9.5" fill="var(--fg)" font-family="var(--font-mono)">[${iv[0]},${iv[1]}]</text>`;
+    });
+
+    if (hasNew) {
+      const y = topPad + intervals.length * rowH;
+      const x1 = xOf(newInterval[0]);
+      const x2 = Math.max(x1 + 10, xOf(newInterval[1]));
+      svg +=
+        `<rect x="${x1.toFixed(1)}" y="${y}" width="${(x2 - x1).toFixed(1)}" height="14" rx="4" fill="rgba(2, 132, 199, 0.24)" stroke="var(--accent)" stroke-width="1.6"></rect>` +
+        `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${y + 10.5}" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">new [${newInterval[0]},${newInterval[1]}]</text>`;
+    }
+
+    if (hasMerged) {
+      svg += `<line x1="${padL}" y1="${mergedSectionY - 6}" x2="${W - padR}" y2="${mergedSectionY - 6}" stroke="var(--border-col)" stroke-dasharray="3 3"></line>`;
+      mergedOut.forEach((iv) => {
+        const x1 = xOf(iv[0]);
+        const x2 = Math.max(x1 + 12, xOf(iv[1]));
+        svg +=
+          `<rect x="${x1.toFixed(1)}" y="${mergedSectionY + 2}" width="${(x2 - x1).toFixed(1)}" height="15" rx="4" fill="rgba(21, 128, 61, 0.20)" stroke="var(--success)" stroke-width="1.5"></rect>` +
+          `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${mergedSectionY + 13}" text-anchor="middle" font-size="9.5" font-weight="650" fill="var(--success)" font-family="var(--font-mono)">[${iv[0]},${iv[1]}]</text>`;
+      });
+    }
+
+    const axisY = H - 16;
+    svg += `<line x1="${padL}" y1="${axisY}" x2="${W - padR}" y2="${axisY}" stroke="var(--fg-muted)" stroke-width="1"></line>`;
+    const ticks = Array.from(new Set([minV, Math.round((minV + maxV) / 2), maxV]));
+    ticks.forEach((t) => {
+      const tx = xOf(t);
+      svg += `<text x="${tx.toFixed(1)}" y="${axisY + 12}" text-anchor="middle" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${t}</text>`;
+    });
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="intervals">` +
+      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Interval number-line diagram">${svg}</svg>` +
+      `<div class="prob-diagram-caption">${hasMerged ? 'Top = input intervals, green bottom row = merged output' : 'Intervals plotted on a shared number line'}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderStockChartSvg(prices) {
+    if (!isNumArray(prices) || prices.length < 2 || prices.length > 16) return '';
+    const n = prices.length;
+    const minP = Math.min(0, ...prices);
+    const maxP = Math.max(1, ...prices);
+    const span = Math.max(1, maxP - minP);
+    let minIdx = 0;
+    let bestBuy = 0;
+    let bestSell = 0;
+    let bestProfit = 0;
+    for (let i = 1; i < n; i++) {
+      if (prices[i] - prices[minIdx] > bestProfit) {
+        bestProfit = prices[i] - prices[minIdx];
+        bestBuy = minIdx;
+        bestSell = i;
+      }
+      if (prices[i] < prices[minIdx]) minIdx = i;
+    }
+
+    const W = 350;
+    const H = 140;
+    const padL = 30;
+    const padR = 20;
+    const padT = 20;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const xOf = (i) => padL + (i / (n - 1)) * plotW;
+    const yOf = (v) => padT + plotH - ((v - minP) / span) * plotH;
+
+    const poly = prices.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+    let ptsSvg = `<polyline points="${poly}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"></polyline>`;
+    prices.forEach((v, i) => {
+      const cx = xOf(i);
+      const cy = yOf(v);
+      const isBuy = bestProfit > 0 && i === bestBuy;
+      const isSell = bestProfit > 0 && i === bestSell;
+      const fill = isBuy ? 'var(--accent)' : isSell ? 'var(--success)' : 'var(--surface)';
+      const stroke = isBuy ? 'var(--accent)' : isSell ? 'var(--success)' : 'var(--accent)';
+      ptsSvg +=
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isBuy || isSell ? 4.5 : 3.2}" fill="${fill}" stroke="${stroke}" stroke-width="1.6"></circle>` +
+        `<text x="${cx.toFixed(1)}" y="${(cy - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isBuy || isSell ? '700' : '500'}" fill="${isSell ? 'var(--success)' : 'var(--fg-secondary)'}" font-family="var(--font-mono)">${v}</text>` +
+        `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">d${i + 1}</text>`;
+    });
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="stock-chart">` +
+      `<svg class="prob-diagram-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Stock prices chart">${ptsSvg}</svg>` +
+      `<div class="prob-diagram-caption">${bestProfit > 0 ? `Single-transaction best: buy day ${bestBuy + 1} (${prices[bestBuy]}), sell day ${bestSell + 1} (${prices[bestSell]}), profit = ${bestProfit}` : 'Prices trend strictly downward (max profit = 0)'}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderGraphDiagramHtml(lcNum, vars) {
+    // LC 1584: 2D coordinate points with Manhattan MST edges
+    if (lcNum === 1584 && Array.isArray(vars.points) && vars.points.length >= 2 && vars.points.length <= 12) {
+      const pts = vars.points;
+      const xs = pts.map((p) => p[0]);
+      const ys = pts.map((p) => p[1]);
+      const minX = Math.min(...xs), maxX = Math.max(...xs);
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      const W = 320, H = 180, pad = 28;
+      const sx = (v) => pad + ((v - minX) / Math.max(1, maxX - minX)) * (W - pad * 2);
+      const sy = (v) => H - pad - ((v - minY) / Math.max(1, maxY - minY)) * (H - pad * 2);
+      // Prim's MST
+      const used = new Array(pts.length).fill(false);
+      used[0] = true;
+      const mstEdges = [];
+      let total = 0;
+      for (let k = 0; k < pts.length - 1; k++) {
+        let bestD = Infinity, bu = 0, bv = 0;
+        for (let u = 0; u < pts.length; u++) {
+          if (!used[u]) continue;
+          for (let v = 0; v < pts.length; v++) {
+            if (used[v]) continue;
+            const d = Math.abs(pts[u][0] - pts[v][0]) + Math.abs(pts[u][1] - pts[v][1]);
+            if (d < bestD) { bestD = d; bu = u; bv = v; }
+          }
+        }
+        used[bv] = true;
+        mstEdges.push([bu, bv, bestD]);
+        total += bestD;
+      }
+      let svg = '';
+      mstEdges.forEach(([u, v, d]) => {
+        const x1 = sx(pts[u][0]), y1 = sy(pts[u][1]);
+        const x2 = sx(pts[v][0]), y2 = sy(pts[v][1]);
+        svg +=
+          `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="var(--accent)" stroke-width="1.8" stroke-dasharray="4 2"></line>` +
+          `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${((y1 + y2) / 2 - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="650" fill="var(--accent)" font-family="var(--font-mono)">${d}</text>`;
+      });
+      pts.forEach((p) => {
+        const cx = sx(p[0]), cy = sy(p[1]);
+        svg +=
+          `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="var(--fg)"></circle>` +
+          `<text x="${cx.toFixed(1)}" y="${(cy - 8).toFixed(1)}" text-anchor="middle" font-size="9" fill="var(--fg-secondary)" font-family="var(--font-mono)">(${p[0]},${p[1]})</text>`;
+      });
+      return (
+        `<div class="prob-example-diagram" data-diagram-kind="mst-points">` +
+        `<svg class="prob-diagram-svg" style="max-width:340px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Minimum spanning tree connecting points with cost ${total}">${svg}</svg>` +
+        `<div class="prob-diagram-caption">Dashed edges show Minimum Spanning Tree (total Manhattan distance = ${total})</div>` +
+        `</div>`
+      );
+    }
+
+    const nodes = [];
+    const edges = [];
+    let directed = true;
+
+    if (Array.isArray(vars.flights) && vars.flights.length) {
+      const nodeSet = new Set();
+      vars.flights.forEach((f) => {
+        if (Array.isArray(f) && f.length >= 3) {
+          nodeSet.add(f[0]);
+          nodeSet.add(f[1]);
+          edges.push({ from: f[0], to: f[1], label: String(f[2]) });
+        }
+      });
+      nodes.push(...Array.from(nodeSet).sort((a, b) => a - b));
+    } else if (Array.isArray(vars.prerequisites) && vars.prerequisites.length) {
+      const n = Number.isInteger(vars.numCourses) ? vars.numCourses : 0;
+      const nodeSet = new Set();
+      for (let i = 0; i < n && i < 10; i++) nodeSet.add(i);
+      vars.prerequisites.forEach((pr) => {
+        if (Array.isArray(pr) && pr.length >= 2) {
+          nodeSet.add(pr[0]);
+          nodeSet.add(pr[1]);
+          edges.push({ from: pr[1], to: pr[0], label: '' });
+        }
+      });
+      nodes.push(...Array.from(nodeSet).sort((a, b) => a - b));
+    } else if (Array.isArray(vars.adjList) && vars.adjList.length) {
+      directed = false;
+      const seenEdge = new Set();
+      vars.adjList.forEach((nbrs, idx) => {
+        const u = idx + 1;
+        nodes.push(u);
+        if (Array.isArray(nbrs)) {
+          nbrs.forEach((v) => {
+            const key = u < v ? `${u}-${v}` : `${v}-${u}`;
+            if (!seenEdge.has(key)) {
+              seenEdge.add(key);
+              edges.push({ from: u, to: v, label: '' });
+            }
+          });
+        }
+      });
+    } else {
+      return '';
+    }
+
+    if (nodes.length < 2 || nodes.length > 10) return '';
+    const W = 320;
+    const H = 165;
+    const cx = W / 2;
+    const cy = H / 2;
+    const rad = Math.min(108, Math.max(54, nodes.length * 16));
+    const radY = 54;
+    const pos = new Map();
+    nodes.forEach((id, i) => {
+      const ang = -Math.PI / 2 + (2 * Math.PI * i) / nodes.length;
+      pos.set(id, { x: cx + rad * Math.cos(ang), y: cy + radY * Math.sin(ang) });
+    });
+
+    const markerId = `prob-gr-arr-${lcNum || 1}`;
+    let svg = directed
+      ? `<defs><marker id="${markerId}" viewBox="0 0 10 10" refX="21" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--fg-muted)"></path></marker></defs>`
+      : '';
+
+    edges.forEach((e) => {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (!a || !b) return;
+      svg += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.4" ${directed ? `marker-end="url(#${markerId})"` : ''}></line>`;
+      if (e.label) {
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2 - 4;
+        svg +=
+          `<rect x="${(mx - 14).toFixed(1)}" y="${(my - 9).toFixed(1)}" width="28" height="14" rx="4" fill="var(--surface)" stroke="var(--border-col)" stroke-width="0.8"></rect>` +
+          `<text x="${mx.toFixed(1)}" y="${(my + 1).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="650" fill="var(--accent)" font-family="var(--font-mono)">${esc(e.label)}</text>`;
+      }
+    });
+
+    nodes.forEach((id) => {
+      const pt = pos.get(id);
+      const isSrc = vars.src !== undefined && id === vars.src;
+      const isDst = vars.dst !== undefined && id === vars.dst;
+      const fill = isSrc ? 'rgba(2, 132, 199, 0.20)' : isDst ? 'rgba(21, 128, 61, 0.20)' : 'var(--surface)';
+      const stroke = isSrc ? 'var(--accent)' : isDst ? 'var(--success)' : 'var(--fg-muted)';
+      svg +=
+        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="13.5" fill="${fill}" stroke="${stroke}" stroke-width="${isSrc || isDst ? '2' : '1.4'}"></circle>` +
+        `<text x="${pt.x.toFixed(1)}" y="${(pt.y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="650" fill="${isSrc ? 'var(--accent)' : isDst ? 'var(--success)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(id)}</text>`;
+    });
+
+    const caption = vars.flights
+      ? `Weighted flight graph (blue = src ${vars.src}, green = dst ${vars.dst})`
+      : vars.prerequisites
+      ? 'Arrows point from prerequisite course to dependent course'
+      : 'Undirected graph adjacency structure';
+
+    return (
+      `<div class="prob-example-diagram" data-diagram-kind="graph">` +
+      `<svg class="prob-diagram-svg" style="max-width:340px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Graph example diagram">${svg}</svg>` +
+      `<div class="prob-diagram-caption">${esc(caption)}</div>` +
+      `</div>`
+    );
+  }
+
+  function buildExampleDiagramHtml(p, ex, idx) {
+    if (!p || p.isSql || !ex) return '';
+    const lcNum = extractProblemLcNum(p);
+    const allowSecond = new Set([11, 42, 84, 54, 48, 200, 141, 226]).has(lcNum);
+    if (idx > 0 && !(idx === 1 && allowSecond)) return '';
+
+    const vars = parseNamedAssignments(ex.input || '');
+    const tcArgs = p.testCases?.[idx]?.args;
+    const parsedOut = safeParseLiteral(String(ex.output ?? ''));
+    const tags = new Set((p.tags || []).map((t) => String(t).toLowerCase()));
+    const sig = String(p.starterCode?.python || '').toLowerCase();
+
+    // 1. Bespoke geometric bar / water / histogram diagrams
+    if (lcNum === 11) {
+      const h = vars.height || (Array.isArray(tcArgs?.[0]) ? tcArgs[0] : null);
+      if (idx === 1 && (!Array.isArray(h) || h.length < 3)) return '';
+      return renderContainerWaterSvg(h);
+    }
+    if (lcNum === 42) {
+      const h = vars.height || (Array.isArray(tcArgs?.[0]) ? tcArgs[0] : null);
+      return renderTrappingRainSvg(h);
+    }
+    if (lcNum === 84) {
+      const h = vars.heights || (Array.isArray(tcArgs?.[0]) ? tcArgs[0] : null);
+      if (idx === 1 && (!Array.isArray(h) || h.length < 3)) return '';
+      return renderHistogramSvg(h);
+    }
+    if (lcNum === 120 && Array.isArray(vars.triangle)) {
+      return renderTriangleSvg(vars.triangle);
+    }
+
+    // 2. Stock price charts
+    if ([121, 122, 123, 188, 309].includes(lcNum)) {
+      const prices = vars.prices || (Array.isArray(tcArgs?.[0]) ? tcArgs[0] : null);
+      return renderStockChartSvg(prices);
+    }
+
+    // 3. Intervals
+    if ([56, 57, 252, 253, 435, 452, 1851].includes(lcNum) || Array.isArray(vars.intervals)) {
+      const ivs = vars.intervals || vars.points || (Array.isArray(tcArgs?.[0]) ? tcArgs[0] : null);
+      return renderIntervalsSvg(ivs, vars.newInterval, lcNum === 56 || lcNum === 57 ? parsedOut : null);
+    }
+
+    // 4. Graphs & coordinate MST
+    if ([133, 207, 210, 787, 1584].includes(lcNum) || Array.isArray(vars.flights) || Array.isArray(vars.prerequisites) || Array.isArray(vars.adjList)) {
+      const gHtml = renderGraphDiagramHtml(lcNum, vars);
+      if (gHtml) return gHtml;
+    }
+
+    // 5. Binary Trees
+    if (sig.includes('treenode') || tags.has('binary tree') || tags.has('binary search tree') || Array.isArray(vars.root)) {
+      const tHtml = renderTreeDiagramHtml(lcNum, vars, parsedOut);
+      if (tHtml) return tHtml;
+    }
+
+    // 6. Linked Lists
+    if (sig.includes('listnode') || tags.has('linked list') || Array.isArray(vars.head) || (Array.isArray(vars.list1) && Array.isArray(vars.list2))) {
+      const llHtml = renderLinkedListDiagramHtml(lcNum, vars, parsedOut);
+      if (llHtml) return llHtml;
+    }
+
+    // 7. 2D Matrices, Grids & N-Queens
+    if (
+      [48, 51, 54, 62, 63, 64, 73, 74, 79, 130, 200, 212, 221, 240, 286, 289, 329, 417, 695, 733, 778, 994, 1368, 1631, 36].includes(lcNum) ||
+      isMatrix2DVal(vars.matrix || vars.grid || vars.board || vars.obstacleGrid || vars.image)
+    ) {
+      const mHtml = renderMatrixDiagramHtml(lcNum, vars, parsedOut);
+      if (mHtml) return mHtml;
+    }
+
+    return '';
+  }
+
+  function renderProblemExampleDiagrams(p) {
+    const exList = document.getElementById('prob-examples-list');
+    if (!exList || !p) return;
+    const items = exList.querySelectorAll('.example-item');
+    const examples = p.examples || [];
+    items.forEach((itemEl, idx) => {
+      itemEl.querySelectorAll('.prob-example-diagram').forEach((old) => old.remove());
+      const ex = examples[idx];
+      if (!ex) return;
+      const html = buildExampleDiagramHtml(p, ex, idx);
+      if (!html) return;
+      const wrap = document.createElement('div');
+      wrap.innerHTML = html;
+      const diagNode = wrap.firstElementChild;
+      if (!diagNode) return;
+      const heading = itemEl.firstElementChild;
+      if (heading && heading.nextSibling) {
+        itemEl.insertBefore(diagNode, heading.nextSibling);
+      } else {
+        itemEl.appendChild(diagNode);
+      }
+    });
+  }
+
+  /* ==========================================================================
      LIFECYCLE & PUBLIC HOOKS
      ========================================================================== */
   function onActiveProblemRendered(p) {
     loadWhiteboardForProblem(p);
+    renderProblemExampleDiagrams(p);
     const bigoCard = document.getElementById('bigo-bench-card');
     if (bigoCard) bigoCard.classList.remove('open');
   }
@@ -2083,7 +3359,9 @@
     mountGistSync();
     refreshGistStatus();
     if (B()?.currentProblem) {
-      loadWhiteboardForProblem(B().currentProblem());
+      const cur = B().currentProblem();
+      loadWhiteboardForProblem(cur);
+      renderProblemExampleDiagrams(cur);
     }
   }
 
@@ -2096,6 +3374,8 @@
     openGistSyncModal,
     runBigOBenchmark,
     startNextFlashCard,
+    buildExampleDiagramHtml,
+    renderProblemExampleDiagrams,
   };
 
   if (document.readyState === 'loading') {

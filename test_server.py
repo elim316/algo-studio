@@ -2248,6 +2248,14 @@ console.log('UNDO_REDO_ENGINE_OK');
         self.assertIn("savedCodeTop", html)
         self.assertIn("overflow-anchor: none", html)
         self.assertIn("savedScrollLeft", v3_js)
+        # 7. Problem statement & example SVG diagram engine (LC 11 Container With Most Water & visual families)
+        self.assertIn("renderProblemExampleDiagrams", v3_js)
+        self.assertIn("renderContainerWaterSvg", v3_js)
+        self.assertIn("renderTrappingRainSvg", v3_js)
+        self.assertIn("renderHistogramSvg", v3_js)
+        self.assertIn("renderTreeDiagramHtml", v3_js)
+        self.assertIn("renderLinkedListDiagramHtml", v3_js)
+        self.assertIn('data-diagram-kind="container-water"', v3_js)
 
 
 if __name__ == "__main__":
