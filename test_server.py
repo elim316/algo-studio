@@ -2269,6 +2269,11 @@ console.log('UNDO_REDO_ENGINE_OK');
         self.assertIn('data-diagram-kind="container-water"', v3_js)
         self.assertIn('data-diagram-kind="skyline"', v3_js)
         self.assertIn('data-diagram-kind="snakes-ladders"', v3_js)
+        # 8. Code editor horizontal scroll & caret alignment sync
+        self.assertIn("function ensureEditorCaretVisible()", html)
+        self.assertIn('wrap="off"', html)
+        self.assertIn("font-variant-ligatures: none;", html)
+        self.assertIn("stage.style.minWidth = `${neededW}px`;", html)
 
 
 if __name__ == "__main__":

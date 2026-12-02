@@ -1178,7 +1178,7 @@
 
     .code-stage {
       position: relative;
-      flex: 1;
+      flex: 1 0 auto;
       min-width: 0;
       min-height: 158px;
     }
@@ -1222,6 +1222,7 @@
     }
 
     .code-layer {
+      box-sizing: border-box;
       margin: 0;
       padding: var(--editor-pad-y) var(--editor-pad-x);
       width: 100%;
@@ -1229,8 +1230,15 @@
       min-height: 158px;
       font-family: var(--font-mono);
       font-size: var(--editor-font-size);
+      font-weight: 400;
+      font-style: normal;
       line-height: var(--editor-line-height);
+      letter-spacing: 0;
+      word-spacing: 0;
+      font-variant-ligatures: none;
+      font-kerning: none;
       tab-size: 4;
+      -moz-tab-size: 4;
       white-space: pre;
       overflow: hidden;
       border: none;
@@ -4166,7 +4174,8 @@
       line-height: 20px;
       tab-size: 4;
       white-space: pre;
-      overflow: hidden;
+      overflow-x: auto;
+      overflow-y: hidden;
     }
 
     .pt-inline-textarea.pt-code-wrap {
@@ -4432,6 +4441,7 @@
                   <textarea
                     id="code-editor"
                     class="code-layer code-input"
+                    wrap="off"
                     spellcheck="false"
                     autocomplete="off"
                     autocapitalize="off"
@@ -5263,7 +5273,65 @@
       return result;
     }
 
+    let _editorMeasureCtx = null;
+    function getEditorLineHeightPx() {
+      const ta = document.getElementById('code-editor');
+      if (!ta) return 20;
+      const lh = parseFloat(getComputedStyle(ta).lineHeight);
+      return Number.isFinite(lh) && lh > 0 ? lh : 20;
+    }
+
+    function measureEditorTextWidth(ta, text) {
+      if (!text) return 0;
+      try {
+        if (!_editorMeasureCtx) {
+          const cv = document.createElement('canvas');
+          _editorMeasureCtx = cv.getContext('2d');
+        }
+        if (_editorMeasureCtx) {
+          const cs = getComputedStyle(ta);
+          _editorMeasureCtx.font = `${cs.fontStyle || 'normal'} ${cs.fontWeight || '400'} ${cs.fontSize || '13px'} ${cs.fontFamily || 'monospace'}`;
+          return _editorMeasureCtx.measureText(text.replace(/\t/g, '    ')).width;
+        }
+      } catch (_) {}
+      return text.length * 8;
+    }
+
+    function ensureEditorCaretVisible() {
+      const frame = document.getElementById('editor-frame');
+      const ta = document.getElementById('code-editor');
+      const gutter = document.getElementById('line-gutter');
+      if (!frame || !ta) return;
+      const isWrapped = frame.classList.contains('word-wrap');
+      if (ta.scrollLeft !== 0) {
+        if (!isWrapped) frame.scrollLeft += ta.scrollLeft;
+        ta.scrollLeft = 0;
+      }
+      if (ta.scrollTop !== 0) {
+        frame.scrollTop += ta.scrollTop;
+        ta.scrollTop = 0;
+      }
+      if (isWrapped || document.activeElement !== ta) return;
+      const pos = ta.selectionEnd ?? ta.selectionStart ?? 0;
+      const upTo = ta.value.slice(0, pos);
+      const lastNl = upTo.lastIndexOf('\n');
+      const linePrefix = upTo.slice(lastNl + 1);
+      const cs = getComputedStyle(ta);
+      const padL = parseFloat(cs.paddingLeft) || 12;
+      const caretX = padL + measureEditorTextWidth(ta, linePrefix);
+      const gutterW = gutter ? gutter.offsetWidth : 56;
+      const viewW = Math.max(80, frame.clientWidth - gutterW);
+      const rightMargin = 28;
+      const leftMargin = 20;
+      if (caretX > frame.scrollLeft + viewW - rightMargin) {
+        frame.scrollLeft = Math.max(0, Math.ceil(caretX - viewW + rightMargin + 24));
+      } else if (caretX < frame.scrollLeft + leftMargin) {
+        frame.scrollLeft = Math.max(0, Math.floor(caretX - leftMargin));
+      }
+    }
+
     function updateEditorRender() {
+      const frame = document.getElementById('editor-frame');
       const stage = document.getElementById('code-stage');
       const ta = document.getElementById('code-editor');
       const hi = document.getElementById('code-highlight-layer');
@@ -5277,11 +5345,51 @@
       const code = ta.value;
       hi.innerHTML = highlightCodeHtml(code);
 
+      const isWrapped = Boolean(frame && frame.classList.contains('word-wrap'));
+      ta.setAttribute('wrap', isWrapped ? 'soft' : 'off');
+
       const lines = code.split('\n');
       const lineCount = Math.max(1, lines.length);
-      const totalHeight = Math.max(245, lineCount * 20 + 28);
-      stage.style.height = `${totalHeight}px`;
-      gutter.style.height = `${totalHeight}px`;
+      const lineH = getEditorLineHeightPx();
+      const padY = parseFloat(getComputedStyle(ta).paddingTop) || 12;
+
+      if (isWrapped) {
+        stage.style.flex = '1 1 0%';
+        stage.style.width = '';
+        stage.style.minWidth = '0';
+        hi.style.height = 'auto';
+        const wrappedH = Math.ceil(hi.scrollHeight || 0);
+        hi.style.height = '';
+        const totalHeight = Math.max(245, Math.max(lineCount * lineH + padY * 2 + 4, wrappedH + 16));
+        stage.style.height = `${totalHeight}px`;
+        gutter.style.height = `${totalHeight}px`;
+      } else {
+        const gutterW = gutter ? gutter.offsetWidth : 56;
+        const visibleStageW = frame ? Math.max(200, frame.clientWidth - gutterW) : 400;
+        hi.style.right = 'auto';
+        hi.style.width = 'max-content';
+        const naturalW = Math.ceil(Math.max(hi.offsetWidth || 0, hi.scrollWidth || 0));
+        hi.style.width = '';
+        hi.style.right = '';
+        const neededW = Math.max(visibleStageW, naturalW + 64);
+        stage.style.flex = '0 0 auto';
+        stage.style.width = `${neededW}px`;
+        stage.style.minWidth = `${neededW}px`;
+        const totalHeight = Math.max(245, Math.ceil(lineCount * lineH + padY * 2 + 4));
+        stage.style.height = `${totalHeight}px`;
+        gutter.style.height = `${totalHeight}px`;
+      }
+
+      if (ta.scrollLeft !== 0) {
+        if (frame && !isWrapped) frame.scrollLeft += ta.scrollLeft;
+        ta.scrollLeft = 0;
+      }
+      if (ta.scrollTop !== 0) {
+        if (frame) frame.scrollTop += ta.scrollTop;
+        ta.scrollTop = 0;
+      }
+      hi.scrollLeft = 0;
+      hi.scrollTop = 0;
 
       const prevSvg = `<svg width="16" height="8" viewBox="0 0 18 10" aria-hidden="true"><polygon points="0,3 12,3 12,0 18,5 12,10 12,7 0,7" fill="#c9e6ca" stroke="#5f9e62" stroke-width="0.6"></polygon></svg>`;
       const curSvg = `<svg width="16" height="8" viewBox="0 0 18 10" aria-hidden="true"><polygon points="0,3 12,3 12,0 18,5 12,10 12,7 0,7" fill="#E10C65"></polygon></svg>`;
@@ -5336,7 +5444,7 @@
 
       if (state.errorLine && state.errorLine >= 1 && state.errorLine <= lineCount) {
         errBand.style.display = 'block';
-        errBand.style.top = `${12 + (state.errorLine - 1) * 20}px`;
+        errBand.style.top = `${padY + (state.errorLine - 1) * lineH}px`;
         banner.style.display = 'flex';
         bannerText.textContent = state.errorReason || `Line ${state.errorLine}: Inspect highlighted statement`;
       } else {
@@ -5347,7 +5455,7 @@
       if (prevTraceBand) {
         if (state.prevTraceLine && state.prevTraceLine >= 1 && state.prevTraceLine <= lineCount && state.prevTraceLine !== state.traceLine) {
           prevTraceBand.style.display = 'block';
-          prevTraceBand.style.top = `${12 + (state.prevTraceLine - 1) * 20}px`;
+          prevTraceBand.style.top = `${padY + (state.prevTraceLine - 1) * lineH}px`;
         } else {
           prevTraceBand.style.display = 'none';
         }
@@ -5355,12 +5463,13 @@
 
       if (state.traceLine && state.traceLine >= 1 && state.traceLine <= lineCount) {
         traceBand.style.display = 'block';
-        traceBand.style.top = `${12 + (state.traceLine - 1) * 20}px`;
+        traceBand.style.top = `${padY + (state.traceLine - 1) * lineH}px`;
       } else {
         traceBand.style.display = 'none';
       }
 
       updateCursorIndicator();
+      ensureEditorCaretVisible();
       updateCopilotSharingBadge();
       if (typeof syncPtCodePaneOnEditorInput === 'function') {
         syncPtCodePaneOnEditorInput();
@@ -5398,7 +5507,8 @@
       updateEditorRender();
       if (state.errorLine) {
         const frame = document.getElementById('editor-frame');
-        frame.scrollTop = Math.max(0, (state.errorLine - 4) * 20);
+        const lineH = getEditorLineHeightPx();
+        frame.scrollTop = Math.max(0, (state.errorLine - 4) * lineH);
       }
     }
 
@@ -5412,10 +5522,11 @@
       updateEditorRender();
       if (ef) {
         if (autoScroll && state.traceLine) {
-          const lineTop = 12 + (state.traceLine - 1) * 20;
-          const lineBottom = lineTop + 20;
-          if (lineTop < ef.scrollTop + 20 || lineBottom > ef.scrollTop + ef.clientHeight - 20) {
-            ef.scrollTop = Math.max(0, lineTop - Math.floor(ef.clientHeight / 2) + 10);
+          const lineH = getEditorLineHeightPx();
+          const lineTop = 12 + (state.traceLine - 1) * lineH;
+          const lineBottom = lineTop + lineH;
+          if (lineTop < ef.scrollTop + lineH || lineBottom > ef.scrollTop + ef.clientHeight - lineH) {
+            ef.scrollTop = Math.max(0, lineTop - Math.floor(ef.clientHeight / 2) + Math.floor(lineH / 2));
           }
         } else {
           ef.scrollTop = savedEfTop;
@@ -11607,13 +11718,42 @@
       flushDraftSaveNow();
     });
 
+    document.addEventListener('selectionchange', () => {
+      if (document.activeElement === codeEditorEl) {
+        ensureEditorCaretVisible();
+      }
+    });
+
+    if (typeof ResizeObserver === 'function') {
+      const editorFrameObsEl = document.getElementById('editor-frame');
+      if (editorFrameObsEl) {
+        let lastEditorFrameW = 0;
+        const ro = new ResizeObserver((entries) => {
+          const w = Math.round(entries[0]?.contentRect?.width || 0);
+          if (w > 0 && w !== lastEditorFrameW) {
+            lastEditorFrameW = w;
+            updateEditorRender();
+          }
+        });
+        ro.observe(editorFrameObsEl);
+      }
+    }
+
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (typeof updateEditorRender === 'function') updateEditorRender();
+      }).catch(() => {});
+    }
+
     codeEditorEl.addEventListener('click', () => {
       closeAutocomplete();
       updateCursorIndicator();
+      ensureEditorCaretVisible();
     });
     codeEditorEl.addEventListener('keyup', (e) => {
-      if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
         updateCursorIndicator();
+        ensureEditorCaretVisible();
       }
     });
 

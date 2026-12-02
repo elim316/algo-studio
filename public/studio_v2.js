@@ -540,11 +540,17 @@
 
   function applyEditorFontSize(nextSize) {
     const clamped = Math.max(11, Math.min(18, Number(nextSize) || 13));
+    const lineH = Math.max(18, Math.round(clamped * 1.54));
     v2State.editorFontSize = clamped;
+    const frame = document.getElementById('editor-frame');
     const ta = document.getElementById('code-editor');
     const hi = document.getElementById('code-highlight-layer');
     const gutter = document.getElementById('line-gutter');
     const sel = document.getElementById('editor-font-size-select');
+    if (frame) {
+      frame.style.setProperty('--editor-font-size', `${clamped}px`);
+      frame.style.setProperty('--editor-line-height', `${lineH}px`);
+    }
     if (ta) ta.style.fontSize = `${clamped}px`;
     if (hi) hi.style.fontSize = `${clamped}px`;
     if (gutter) gutter.style.fontSize = `${Math.max(10, clamped - 1)}px`;
@@ -552,6 +558,7 @@
     try {
       localStorage.setItem('algoStudioEditorFont_v2', String(clamped));
     } catch (_) {}
+    if (B()?.updateEditorRender) B().updateEditorRender();
   }
 
   function toggleEditorWordWrap() {
@@ -563,6 +570,7 @@
     try {
       localStorage.setItem('algoStudioEditorWrap_v2', v2State.editorWrap ? '1' : '0');
     } catch (_) {}
+    if (B()?.updateEditorRender) B().updateEditorRender();
   }
 
   function buildCopyForAiPrompt(modeOverride = '') {
