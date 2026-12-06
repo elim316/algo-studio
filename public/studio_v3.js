@@ -185,6 +185,62 @@
         max-height: 220px;
         height: auto;
       }
+      .pt-live-area-svg {
+        display: block;
+        width: 100%;
+        max-width: 540px;
+        height: auto;
+        margin: 0 auto;
+        font-family: var(--font-sans);
+      }
+      .pt-live-area-svg text {
+        font-variant-numeric: tabular-nums;
+      }
+      .pt-live-diag-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 5px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border-col);
+        background: var(--surface);
+        font-size: 11px;
+        color: var(--fg-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+      .pt-live-diag-bar.is-warn {
+        border-color: color-mix(in srgb, var(--warn) 50%, var(--border-col));
+        background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+        color: var(--warn);
+      }
+      .pt-live-diag-bar.is-danger {
+        border-color: color-mix(in srgb, var(--danger) 55%, var(--border-col));
+        background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+        color: var(--danger);
+      }
+      .pt-live-diag-bar.is-ok {
+        border-color: color-mix(in srgb, var(--success) 48%, var(--border-col));
+        background: color-mix(in srgb, var(--success) 10%, var(--surface));
+        color: var(--success);
+      }
+      .pt-live-legend {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        font-size: 10.5px;
+        color: var(--fg-muted);
+      }
+      .pt-live-dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        margin-right: 4px;
+        vertical-align: middle;
+      }
 
       /* 6. Problem Statement & Example SVG Diagrams */
       .prob-example-diagram {
@@ -887,6 +943,916 @@
     );
   }
 
+  function getActiveTraceHistory(frame) {
+    const st = B()?.state;
+    const allFrames = st ? (st.visMode === 'user' ? st.userFrames : st.optimalFrames) : null;
+    const idx = st && Number.isInteger(st.visFrameIdx) ? st.visFrameIdx : -1;
+    if (Array.isArray(allFrames) && idx >= 0 && idx < allFrames.length) {
+      return { frames: allFrames, idx };
+    }
+    return { frames: frame ? [frame] : [], idx: 0 };
+  }
+
+  function extract1DNumericLists(frame) {
+    const objs = frame?.heapObjects || [];
+    const refLabels = buildRefLabelsMap(frame);
+    const out = [];
+    for (const o of objs) {
+      if (o.type !== 'list' || !Array.isArray(o.elements)) continue;
+      const arr = o.elements;
+      if (arr.length < 2 || arr.length > 24) continue;
+      if (!arr.every((v) => typeof v === 'number' && Number.isFinite(v))) continue;
+      const labels = refLabels.get(o.id) || [];
+      out.push({ id: o.id, name: labels[0] || '', labels, elements: arr });
+    }
+    return out;
+  }
+
+  function findPrimaryNumericList(frame, preferredNames) {
+    const lists = extract1DNumericLists(frame);
+    if (!lists.length) return null;
+    const pref = (preferredNames || []).map((s) => s.toLowerCase());
+    let best = null;
+    let bestScore = -1;
+    for (const item of lists) {
+      const lowerLabels = item.labels.map((s) => s.toLowerCase());
+      let score = 1;
+      for (let i = 0; i < pref.length; i++) {
+        if (lowerLabels.includes(pref[i])) {
+          score = Math.max(score, 100 - i * 4);
+        }
+      }
+      if (lowerLabels.some((nm) => ['stack', 'stk', 'st', 'q', 'queue', 'deque', 'left_max', 'right_max', 'lmax', 'rmax', 'left', 'right', 'prefix', 'suffix', 'res', 'ans', 'out'].includes(nm))) {
+        score = Math.min(score, 0);
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = item;
+      }
+    }
+    return bestScore > 0 ? best : null;
+  }
+
+  function findNamedList(frame, names) {
+    const objs = frame?.heapObjects || [];
+    const refLabels = buildRefLabelsMap(frame);
+    const want = new Set(names.map((s) => s.toLowerCase()));
+    for (const o of objs) {
+      if (o.type !== 'list' || !Array.isArray(o.elements)) continue;
+      if (o.elements.length > 32) continue;
+      if (!o.elements.every((v) => typeof v === 'number' && Number.isFinite(v))) continue;
+      const labels = refLabels.get(o.id) || [];
+      if (labels.some((l) => want.has(l.toLowerCase()))) {
+        return { id: o.id, name: labels[0] || '', labels, elements: o.elements };
+      }
+    }
+    return null;
+  }
+
+  function pickNamedNumber(prims, candidates) {
+    const lowerMap = new Map();
+    for (const [k, v] of Object.entries(prims || {})) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        lowerMap.set(k.toLowerCase(), { name: k, val: v });
+      }
+    }
+    for (const cand of candidates) {
+      const hit = lowerMap.get(cand.toLowerCase());
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function detectAccumulatorVarName(frames, upToIdx, preferredNames, excludedNames) {
+    const excl = new Set((excludedNames || []).map((s) => s.toLowerCase()));
+    const pref = (preferredNames || []).map((s) => s.toLowerCase());
+    const seenNames = new Map();
+    for (let k = 0; k <= upToIdx && k < frames.length; k++) {
+      const prims = extractPrimitivesMap(frames[k]);
+      for (const [nm, v] of Object.entries(prims)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+        const ln = nm.toLowerCase();
+        if (excl.has(ln)) continue;
+        if (!seenNames.has(nm)) seenNames.set(nm, { vals: new Set(), name: nm, lower: ln });
+        seenNames.get(nm).vals.add(v);
+      }
+    }
+    for (const pName of pref) {
+      for (const info of seenNames.values()) {
+        if (info.lower === pName) return info.name;
+      }
+    }
+    for (const info of seenNames.values()) {
+      if (info.vals.size >= 2 && /water|area|vol|ans|res|total|rain|trap|profit|sum|max|best|cnt|count/.test(info.lower)) {
+        return info.name;
+      }
+    }
+    return null;
+  }
+
+  function renderLiveTrappingRainHtml(heights, frame, prevFrame, history) {
+    const n = heights.length;
+    const maxBarH = Math.max(1, ...heights);
+    const expLeft = new Array(n).fill(0);
+    const expRight = new Array(n).fill(0);
+    expLeft[0] = heights[0];
+    for (let i = 1; i < n; i++) expLeft[i] = Math.max(expLeft[i - 1], heights[i]);
+    expRight[n - 1] = heights[n - 1];
+    for (let i = n - 2; i >= 0; i--) expRight[i] = Math.max(expRight[i + 1], heights[i]);
+    const expectedWater = heights.map((h, i) => Math.max(0, Math.min(expLeft[i], expRight[i]) - h));
+    const expectedTotal = expectedWater.reduce((a, b) => a + b, 0);
+
+    const { frames, idx } = history;
+    const excluded = ['l', 'left', 'lo', 'low', 'r', 'right', 'hi', 'high', 'i', 'j', 'k', 'n', 'm', 'idx', 'mid', 'top', 'popped', 'width', 'w', 'dist', 'left_max', 'lmax', 'l_max', 'max_left', 'leftmax', 'lm', 'right_max', 'rmax', 'r_max', 'max_right', 'rightmax', 'rm', 'bounded_height', 'bounded_h', 'h', 'min_h', 'cur_h', 'curr_h'];
+    const accName = detectAccumulatorVarName(
+      frames,
+      idx,
+      ['water', 'total', 'trapped', 'ans', 'res', 'rain', 'total_water', 'volume', 'vol', 'area', 'result', 'output', 'count', 's'],
+      excluded
+    );
+
+    const countedByCol = new Array(n).fill(0);
+    const horizontalSlices = [];
+    let lastDeltaEvent = null;
+    let curStepDeltaEvent = null;
+
+    const getPtrs = (f) => {
+      const p = extractPrimitivesMap(f);
+      const lObj = pickNamedNumber(p, ['l', 'left', 'lo', 'low', 'start']);
+      const rObj = pickNamedNumber(p, ['r', 'right', 'hi', 'high', 'end']);
+      const iObj = pickNamedNumber(p, ['i', 'idx', 'index', 'pos', 'curr', 'cur']);
+      const lMaxObj = pickNamedNumber(p, ['left_max', 'lmax', 'l_max', 'max_left', 'leftmax', 'maxl', 'lm']);
+      const rMaxObj = pickNamedNumber(p, ['right_max', 'rmax', 'r_max', 'max_right', 'rightmax', 'maxr', 'rm']);
+      const stkObj = findNamedList(f, ['stack', 'stk', 'st', 's']);
+      return { p, lObj, rObj, iObj, lMaxObj, rMaxObj, stk: stkObj ? stkObj.elements : null };
+    };
+
+    let lastMovedSide = null;
+    let lastPoppedIdx = null;
+    let lastPoppedStep = -99;
+
+    for (let k = 1; k <= idx && k < frames.length; k++) {
+      if (!accName) break;
+      const pf = frames[k - 1];
+      const cf = frames[k];
+      const prevInfo = getPtrs(pf);
+      const curInfo = getPtrs(cf);
+
+      if (prevInfo.lObj && curInfo.lObj && curInfo.lObj.val !== prevInfo.lObj.val) lastMovedSide = 'l';
+      if (prevInfo.rObj && curInfo.rObj && curInfo.rObj.val !== prevInfo.rObj.val) lastMovedSide = 'r';
+      if (prevInfo.stk && curInfo.stk && curInfo.stk.length < prevInfo.stk.length) {
+        lastPoppedIdx = prevInfo.stk[prevInfo.stk.length - 1];
+        lastPoppedStep = k;
+      }
+
+      const prevAcc = prevInfo.p[accName];
+      const curAcc = curInfo.p[accName];
+      if (typeof prevAcc !== 'number' || typeof curAcc !== 'number') continue;
+      const delta = curAcc - prevAcc;
+      if (delta === 0) continue;
+
+      const prevSrc = String(pf?.source || '').trim();
+      const curSrc = String(cf?.source || '').trim();
+      const srcHint = prevSrc || curSrc;
+
+      // Detect monotonic stack horizontal water slice (even if stack.pop() ran a few lines earlier)
+      let handledStack = false;
+      const midVar = pickNamedNumber(curInfo.p, ['mid', 'top', 'popped', 'bottom', 'valley', 'bar']);
+      const poppedIdx = lastPoppedStep >= k - 8 && Number.isInteger(lastPoppedIdx)
+        ? lastPoppedIdx
+        : (midVar && Number.isInteger(midVar.val) ? midVar.val : null);
+      const hasStackNow = curInfo.stk && curInfo.stk.length > 0;
+      const rightWall = curInfo.iObj ? curInfo.iObj.val : (prevInfo.iObj ? prevInfo.iObj.val : null);
+      if (hasStackNow && poppedIdx !== null && poppedIdx >= 0 && poppedIdx < n && Number.isInteger(rightWall)) {
+        const leftWall = curInfo.stk[curInfo.stk.length - 1];
+        if (Number.isInteger(leftWall) && rightWall > leftWall + 1 && (lastPoppedStep >= k - 8 || srcHint.includes('*'))) {
+          const spanW = rightWall - leftWall - 1;
+          const sliceH = delta / spanW;
+          const baseY = heights[poppedIdx];
+          horizontalSlices.push({
+            leftCol: leftWall + 1,
+            rightCol: rightWall - 1,
+            baseY,
+            topY: baseY + sliceH,
+            delta,
+            spanW,
+            sliceH,
+            step: k,
+            isCur: k === idx,
+          });
+          for (let c = leftWall + 1; c <= rightWall - 1; c++) {
+            countedByCol[c] += sliceH;
+          }
+          const ev = { step: k, delta, cols: [leftWall + 1, rightWall - 1], isStack: true, expr: srcHint };
+          lastDeltaEvent = ev;
+          if (k === idx) curStepDeltaEvent = ev;
+          handledStack = true;
+        }
+      }
+
+      if (!handledStack) {
+        // Check explicit bracket index in executed source line e.g. height[l], height[right], height[i]
+        let targetCol = null;
+        const idxMatch = srcHint.match(/\[\s*([A-Za-z_][A-Za-z0-9_]*)\s*\]/);
+        if (idxMatch) {
+          const varNm = idxMatch[1];
+          const val = prevInfo.p[varNm] ?? curInfo.p[varNm];
+          if (Number.isInteger(val) && val >= 0 && val < n) targetCol = val;
+        }
+        if (targetCol === null) {
+          const lVal = prevInfo.lObj ? prevInfo.lObj.val : (curInfo.lObj ? curInfo.lObj.val : null);
+          const rVal = prevInfo.rObj ? prevInfo.rObj.val : (curInfo.rObj ? curInfo.rObj.val : null);
+          const iVal = prevInfo.iObj ? prevInfo.iObj.val : (curInfo.iObj ? curInfo.iObj.val : null);
+          if (lVal !== null && rVal !== null) {
+            if (lastMovedSide === 'l') targetCol = lVal;
+            else if (lastMovedSide === 'r') targetCol = rVal;
+            else if (prevInfo.lMaxObj && prevInfo.rMaxObj) {
+              targetCol = prevInfo.lMaxObj.val <= prevInfo.rMaxObj.val ? lVal : rVal;
+            } else {
+              targetCol = lVal;
+            }
+          } else if (iVal !== null && iVal >= 0 && iVal < n) {
+            targetCol = iVal;
+          } else if (lVal !== null && lVal >= 0 && lVal < n) {
+            targetCol = lVal;
+          }
+        }
+        if (targetCol !== null && targetCol >= 0 && targetCol < n) {
+          countedByCol[targetCol] += delta;
+          const ev = { step: k, delta, col: targetCol, isStack: false, expr: srcHint };
+          lastDeltaEvent = ev;
+          if (k === idx) curStepDeltaEvent = ev;
+        }
+      }
+    }
+
+    const curInfo = getPtrs(frame);
+    const curAccVal = accName && typeof curInfo.p[accName] === 'number' ? curInfo.p[accName] : null;
+    const isReturn = frame?.event === 'return';
+    const curL = curInfo.lObj && Number.isInteger(curInfo.lObj.val) ? curInfo.lObj.val : null;
+    const curR = curInfo.rObj && Number.isInteger(curInfo.rObj.val) ? curInfo.rObj.val : null;
+    const curI = curInfo.iObj && Number.isInteger(curInfo.iObj.val) ? curInfo.iObj.val : null;
+    const curLMax = curInfo.lMaxObj ? curInfo.lMaxObj.val : null;
+    const curRMax = curInfo.rMaxObj ? curInfo.rMaxObj.val : null;
+
+    // Optional prefix/suffix array ceilings on heap
+    const leftArrObj = findNamedList(frame, ['left_max', 'lmax', 'leftmax', 'prefix', 'prefix_max', 'max_left']);
+    const rightArrObj = findNamedList(frame, ['right_max', 'rmax', 'rightmax', 'suffix', 'suffix_max', 'max_right']);
+
+    // Identify overcounted, negative, and swept-past undercounted columns
+    const usingStack = Boolean(curInfo.stk);
+    const overCols = [];
+    const underCols = [];
+    const negCols = [];
+    for (let c = 0; c < n; c++) {
+      const cnt = Number(countedByCol[c].toFixed(2));
+      const exp = expectedWater[c];
+      if (cnt < -1e-6) {
+        negCols.push({ col: c, counted: cnt, expected: exp });
+      } else if (cnt > exp + 1e-6) {
+        overCols.push({ col: c, counted: cnt, expected: exp, diff: Number((cnt - exp).toFixed(2)) });
+      } else {
+        const sweptPast = isReturn ||
+          (!usingStack && curL !== null && curR !== null && (c < curL || c > curR)) ||
+          (!usingStack && curL === null && curR === null && curI !== null && c < curI);
+        if (sweptPast && cnt + 1e-6 < exp) {
+          underCols.push({ col: c, counted: cnt, expected: exp, diff: Number((exp - cnt).toFixed(2)) });
+        }
+      }
+    }
+
+    const maxCountedTop = Math.max(
+      maxBarH,
+      ...heights.map((h, i) => h + Math.max(expectedWater[i], Math.max(0, countedByCol[i]))),
+      curLMax ?? 0,
+      curRMax ?? 0
+    );
+    const displayMaxH = Math.max(1, Math.ceil(maxCountedTop));
+
+    const cell = Math.min(34, Math.max(22, Math.floor(420 / n)));
+    const padL = 34;
+    const padR = 26;
+    const padT = 24;
+    const padB = 40;
+    const plotW = n * cell;
+    const plotH = Math.min(132, Math.max(84, displayMaxH * Math.min(28, Math.floor(132 / displayMaxH))));
+    const unitPx = plotH / displayMaxH;
+    const W = padL + plotW + padR;
+    const H = padT + plotH + padB;
+    const baseY = padT + plotH;
+
+    let svg = '';
+    const yStep = displayMaxH <= 6 ? 1 : displayMaxH <= 14 ? 2 : Math.ceil(displayMaxH / 5);
+    for (let v = 0; v <= displayMaxH; v += yStep) {
+      const y = baseY - v * unitPx;
+      svg +=
+        `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="var(--border-col)" stroke-width="0.8" opacity="0.55"></line>` +
+        `<text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${v}</text>`;
+    }
+
+    const activeCols = new Set();
+    if (curStepDeltaEvent) {
+      if (curStepDeltaEvent.isStack) {
+        for (let c = curStepDeltaEvent.cols[0]; c <= curStepDeltaEvent.cols[1]; c++) activeCols.add(c);
+      } else if (Number.isInteger(curStepDeltaEvent.col)) {
+        activeCols.add(curStepDeltaEvent.col);
+      }
+    }
+
+    // Draw elevation bars, expected ghost outline, counted water, overcount/undercount blocks
+    for (let i = 0; i < n; i++) {
+      const x = padL + i * cell;
+      const barH = heights[i] * unitPx;
+      const barTopY = baseY - barH;
+      const isPtrCol = i === curL || i === curR || i === curI;
+      const onStack = curInfo.stk && curInfo.stk.includes(i);
+
+      if (barH > 0) {
+        svg += `<rect x="${x + 1.5}" y="${barTopY.toFixed(1)}" width="${cell - 3}" height="${barH.toFixed(1)}" fill="${isPtrCol ? 'var(--fg)' : 'var(--fg)'}" opacity="${isPtrCol ? '0.92' : '0.72'}" stroke="${onStack ? 'var(--warn)' : 'none'}" stroke-width="${onStack ? '1.8' : '0'}" rx="2"></rect>`;
+      }
+
+      // Subtle dashed expected water silhouette
+      const expW = expectedWater[i];
+      if (expW > 0) {
+        const expH = expW * unitPx;
+        svg += `<rect x="${x + 2}" y="${(barTopY - expH).toFixed(1)}" width="${cell - 4}" height="${expH.toFixed(1)}" fill="rgba(2, 132, 199, 0.06)" stroke="var(--accent)" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="3 2" rx="1.5"></rect>`;
+      }
+
+      // Your code's counted water
+      const cnt = countedByCol[i];
+      const isJustAdded = activeCols.has(i);
+      if (cnt > 1e-6) {
+        const okPart = Math.min(cnt, expW);
+        const overPart = Math.max(0, cnt - expW);
+        if (okPart > 1e-6) {
+          const okH = okPart * unitPx;
+          svg += `<rect x="${x + 1.5}" y="${(barTopY - okH).toFixed(1)}" width="${cell - 3}" height="${okH.toFixed(1)}" fill="${isJustAdded ? 'rgba(21, 128, 61, 0.34)' : 'rgba(2, 132, 199, 0.36)'}" stroke="${isJustAdded ? 'var(--success)' : 'var(--accent)'}" stroke-width="${isJustAdded ? '1.8' : '1.1'}" rx="1.5"></rect>`;
+        }
+        if (overPart > 1e-6) {
+          const okH = okPart * unitPx;
+          const ovH = overPart * unitPx;
+          svg +=
+            `<rect x="${x + 1.5}" y="${(barTopY - okH - ovH).toFixed(1)}" width="${cell - 3}" height="${ovH.toFixed(1)}" fill="rgba(220, 38, 38, 0.36)" stroke="var(--danger, #dc2626)" stroke-width="1.6" rx="1.5"></rect>` +
+            `<text x="${(x + cell / 2).toFixed(1)}" y="${Math.max(11, barTopY - okH - ovH - 4).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">+${Number(overPart.toFixed(1))}</text>`;
+        }
+      } else if (cnt < -1e-6) {
+        svg +=
+          `<rect x="${x + 1.5}" y="${Math.max(padT, barTopY - 14).toFixed(1)}" width="${cell - 3}" height="14" fill="rgba(220, 38, 38, 0.28)" stroke="var(--danger, #dc2626)" stroke-width="1.5" stroke-dasharray="2 2" rx="2"></rect>` +
+          `<text x="${(x + cell / 2).toFixed(1)}" y="${Math.max(11, barTopY - 17).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">${Number(cnt.toFixed(1))}</text>`;
+      }
+
+      // Highlight swept-past undercounted gap in amber
+      const underHit = underCols.find((u) => u.col === i);
+      if (underHit) {
+        const startH = Math.max(0, cnt) * unitPx;
+        const gapH = underHit.diff * unitPx;
+        svg +=
+          `<rect x="${x + 2}" y="${(barTopY - startH - gapH).toFixed(1)}" width="${cell - 4}" height="${gapH.toFixed(1)}" fill="rgba(217, 119, 6, 0.22)" stroke="var(--warn, #d97706)" stroke-width="1.4" stroke-dasharray="3 2" rx="1.5"></rect>` +
+          `<text x="${(x + cell / 2).toFixed(1)}" y="${Math.max(11, barTopY - startH - gapH - 4).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--warn, #b45309)" font-family="var(--font-mono)">-${underHit.diff}</text>`;
+      }
+
+      // Floating +delta pill on current step
+      if (isJustAdded && curStepDeltaEvent && !curStepDeltaEvent.isStack && curStepDeltaEvent.delta > 0 && cnt <= expW + 1e-6) {
+        const topPx = barTopY - Math.max(0, cnt) * unitPx;
+        svg += `<text x="${(x + cell / 2).toFixed(1)}" y="${Math.max(12, topPx - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="750" fill="var(--success)" font-family="var(--font-mono)">+${curStepDeltaEvent.delta}</text>`;
+      }
+
+      // X-axis index
+      svg += `<text x="${(x + cell / 2).toFixed(1)}" y="${(baseY + 13).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isPtrCol ? '700' : '400'}" fill="${isPtrCol ? 'var(--fg)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${i}</text>`;
+
+      // Pointer pills beneath X-axis
+      const ptrTags = [];
+      if (curL === i) ptrTags.push({ txt: curInfo.lObj.name, col: 'var(--accent)' });
+      if (curR === i) ptrTags.push({ txt: curInfo.rObj.name, col: 'var(--danger, #dc2626)' });
+      if (curI === i && curI !== curL && curI !== curR) ptrTags.push({ txt: curInfo.iObj.name, col: 'var(--violet, #7c3aed)' });
+      if (ptrTags.length) {
+        const tagText = ptrTags.map((t) => t.txt).join(',');
+        const tagCol = ptrTags[0].col;
+        const pw = Math.max(16, tagText.length * 6.5 + 8);
+        svg +=
+          `<rect x="${(x + cell / 2 - pw / 2).toFixed(1)}" y="${(baseY + 18).toFixed(1)}" width="${pw.toFixed(1)}" height="15" rx="4" fill="var(--surface)" stroke="${tagCol}" stroke-width="1.2"></rect>` +
+          `<text x="${(x + cell / 2).toFixed(1)}" y="${(baseY + 28.5).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${tagCol}" font-family="var(--font-mono)">${esc(tagText)}</text>`;
+      }
+    }
+
+    // Horizontal slice callout for monotonic stack active step
+    const activeSlice = horizontalSlices.find((s) => s.isCur);
+    if (activeSlice) {
+      const sx1 = padL + activeSlice.leftCol * cell + 2;
+      const sx2 = padL + (activeSlice.rightCol + 1) * cell - 2;
+      const syTop = baseY - activeSlice.topY * unitPx;
+      const sh = Math.max(4, (activeSlice.topY - activeSlice.baseY) * unitPx);
+      svg +=
+        `<rect x="${sx1.toFixed(1)}" y="${syTop.toFixed(1)}" width="${Math.max(4, sx2 - sx1).toFixed(1)}" height="${sh.toFixed(1)}" fill="rgba(21, 128, 61, 0.28)" stroke="var(--success)" stroke-width="2" rx="2"></rect>` +
+        `<text x="${((sx1 + sx2) / 2).toFixed(1)}" y="${Math.max(12, syTop - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="750" fill="var(--success)" font-family="var(--font-mono)">${activeSlice.spanW} x ${Number(activeSlice.sliceH.toFixed(1))} = +${activeSlice.delta}</text>`;
+    }
+
+    // Live left_max and right_max horizontal ceiling lines
+    if (curLMax !== null && curL !== null && curL >= 0 && curL < n) {
+      const ly = baseY - curLMax * unitPx;
+      const lx2 = padL + (curL + 1) * cell;
+      svg +=
+        `<line x1="${padL}" y1="${ly.toFixed(1)}" x2="${lx2.toFixed(1)}" y2="${ly.toFixed(1)}" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="4 3"></line>` +
+        `<text x="${(padL + 4).toFixed(1)}" y="${Math.max(11, ly - 4).toFixed(1)}" font-size="8.5" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${esc(curInfo.lMaxObj.name)}=${curLMax}</text>`;
+    }
+    if (curRMax !== null && curR !== null && curR >= 0 && curR < n) {
+      const ry = baseY - curRMax * unitPx;
+      const rx1 = padL + curR * cell;
+      svg +=
+        `<line x1="${rx1.toFixed(1)}" y1="${ry.toFixed(1)}" x2="${(padL + plotW).toFixed(1)}" y2="${ry.toFixed(1)}" stroke="var(--danger, #dc2626)" stroke-width="1.6" stroke-dasharray="4 3"></line>` +
+        `<text x="${(padL + plotW - 4).toFixed(1)}" y="${Math.max(11, ry - 4).toFixed(1)}" text-anchor="end" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">${esc(curInfo.rMaxObj.name)}=${curRMax}</text>`;
+    }
+
+    // Optional prefix/suffix array step overlays
+    if (leftArrObj && leftArrObj.elements.length === n) {
+      const pts = leftArrObj.elements.map((v, i) => `${(padL + (i + 0.5) * cell).toFixed(1)},${(baseY - Math.min(displayMaxH, Math.max(0, v)) * unitPx).toFixed(1)}`).join(' ');
+      svg += `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="1.3" stroke-dasharray="3 2" opacity="0.8"></polyline>`;
+    }
+    if (rightArrObj && rightArrObj.elements.length === n) {
+      const pts = rightArrObj.elements.map((v, i) => `${(padL + (i + 0.5) * cell).toFixed(1)},${(baseY - Math.min(displayMaxH, Math.max(0, v)) * unitPx).toFixed(1)}`).join(' ');
+      svg += `<polyline points="${pts}" fill="none" stroke="var(--danger, #dc2626)" stroke-width="1.3" stroke-dasharray="3 2" opacity="0.8"></polyline>`;
+    }
+
+    svg +=
+      `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1.2"></line>` +
+      `<line x1="${padL}" y1="${baseY}" x2="${padL + plotW}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1.2"></line>`;
+
+    // Build diagnostic status text
+    let diagCls = '';
+    let diagMsg = 'Step through your code to watch each column fill with trapped water.';
+    if (negCols.length) {
+      diagCls = 'is-danger';
+      const nc = negCols[0];
+      diagMsg = `Negative water (${nc.counted}) added at col ${nc.col}: update left_max/right_max before subtracting height[${nc.col}].`;
+    } else if (overCols.length) {
+      diagCls = 'is-danger';
+      const oc = overCols[0];
+      diagMsg = `Overcount at col ${oc.col}: your code counted ${oc.counted}, expected ${oc.expected} (+${oc.diff} extra).`;
+    } else if (isReturn && curAccVal !== null && curAccVal !== expectedTotal) {
+      diagCls = curAccVal > expectedTotal ? 'is-danger' : 'is-warn';
+      const gap = curAccVal - expectedTotal;
+      const detail = underCols.length ? ` Missed col(s): ${underCols.map((u) => `${u.col} (-${u.diff})`).join(', ')}.` : '';
+      diagMsg = `${gap > 0 ? 'Overcounted' : 'Undercounted'} by ${Math.abs(gap)} (returned ${curAccVal}, expected ${expectedTotal}).${detail}`;
+    } else if (underCols.length) {
+      diagCls = 'is-warn';
+      const uc = underCols[0];
+      diagMsg = `Undercount at col ${uc.col}: swept past with ${uc.counted}, expected ${uc.expected} (missed ${uc.diff}).`;
+    } else if (curStepDeltaEvent) {
+      diagCls = 'is-ok';
+      if (curStepDeltaEvent.isStack) {
+        diagMsg = `Added +${curStepDeltaEvent.delta} across cols ${curStepDeltaEvent.cols[0]}..${curStepDeltaEvent.cols[1]} (${curStepDeltaEvent.expr || 'stack pop'}).`;
+      } else {
+        const c = curStepDeltaEvent.col;
+        diagMsg = `Added +${curStepDeltaEvent.delta} at col ${c} (col total ${Number(countedByCol[c].toFixed(1))} vs expected ${expectedWater[c]}).`;
+      }
+    } else if (isReturn && curAccVal === expectedTotal) {
+      diagCls = 'is-ok';
+      diagMsg = `Exact match: your code counted all ${expectedTotal} units of trapped rain water.`;
+    } else if (lastDeltaEvent) {
+      diagMsg = lastDeltaEvent.isStack
+        ? `Last water added: +${lastDeltaEvent.delta} across cols ${lastDeltaEvent.cols[0]}..${lastDeltaEvent.cols[1]} at step ${lastDeltaEvent.step + 1}.`
+        : `Last water added: +${lastDeltaEvent.delta} at col ${lastDeltaEvent.col} (step ${lastDeltaEvent.step + 1}).`;
+    }
+
+    const totalPillColor =
+      curAccVal !== null && curAccVal > expectedTotal
+        ? 'color:var(--danger); border-color:var(--danger);'
+        : isReturn && curAccVal === expectedTotal
+        ? 'color:var(--success); border-color:var(--success);'
+        : '';
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live Trapping Rain Water Visualiser</span>` +
+      `<div class="pt-rich-meta-pills">` +
+      (curAccVal !== null ? `<span class="stat-pill tabular" style="font-size:10.5px; padding:1px 7px; ${totalPillColor}">Your ${esc(accName)}: ${curAccVal}</span>` : '') +
+      `<span class="stat-pill tabular" style="font-size:10.5px; padding:1px 7px;">Expected: ${expectedTotal}</span>` +
+      (curLMax !== null ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--accent);">lMax=${curLMax}</span>` : '') +
+      (curRMax !== null ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--danger);">rMax=${curRMax}</span>` : '') +
+      `</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 540)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live trapping rain water execution state">${svg}</svg>` +
+      `</div>` +
+      `<div class="pt-live-diag-bar ${diagCls}">` +
+      `<span>${esc(diagMsg)}</span>` +
+      `<span class="pt-live-legend">` +
+      `<span><span class="pt-live-dot" style="background:rgba(2,132,199,0.45); border:1px solid var(--accent);"></span>Counted</span>` +
+      `<span><span class="pt-live-dot" style="background:rgba(220,38,38,0.42); border:1px solid var(--danger);"></span>Overcount</span>` +
+      `<span><span class="pt-live-dot" style="background:rgba(217,119,6,0.28); border:1px dashed var(--warn);"></span>Missed</span>` +
+      `</span>` +
+      `</div>`
+    );
+  }
+
+  function renderLiveContainerWaterHtml(heights, frame, history) {
+    const n = heights.length;
+    const maxH = Math.max(1, ...heights);
+    // Compute expected optimal area
+    let optArea = 0;
+    {
+      let tl = 0, tr = n - 1;
+      while (tl < tr) {
+        optArea = Math.max(optArea, Math.min(heights[tl], heights[tr]) * (tr - tl));
+        if (heights[tl] < heights[tr]) tl++;
+        else tr--;
+      }
+    }
+
+    const prims = extractPrimitivesMap(frame);
+    const lObj = pickNamedNumber(prims, ['l', 'left', 'lo', 'low', 'i', 'start']);
+    const rObj = pickNamedNumber(prims, ['r', 'right', 'hi', 'high', 'j', 'end']);
+    const curL = lObj && Number.isInteger(lObj.val) && lObj.val >= 0 && lObj.val < n ? lObj.val : null;
+    const curR = rObj && Number.isInteger(rObj.val) && rObj.val >= 0 && rObj.val < n ? rObj.val : null;
+
+    const curAreaObj = pickNamedNumber(prims, ['area', 'curr_area', 'cur_area', 'curr_vol', 'cur_vol', 'vol', 'water', 't', 'curr', 'cur']);
+    const bestObj = pickNamedNumber(prims, ['max_area', 'max_vol', 'maxarea', 'ans', 'res', 'best', 'max_water', 'result', 'output']);
+
+    // Track best seen container [bestL, bestR] across frames 0..idx
+    const { frames, idx } = history;
+    let bestSeen = null;
+    for (let k = 0; k <= idx && k < frames.length; k++) {
+      const fp = extractPrimitivesMap(frames[k]);
+      const fl = pickNamedNumber(fp, ['l', 'left', 'lo', 'low', 'i', 'start']);
+      const fr = pickNamedNumber(fp, ['r', 'right', 'hi', 'high', 'j', 'end']);
+      if (fl && fr && Number.isInteger(fl.val) && Number.isInteger(fr.val) && fl.val >= 0 && fr.val < n && fl.val < fr.val) {
+        const a = Math.min(heights[fl.val], heights[fr.val]) * (fr.val - fl.val);
+        if (!bestSeen || a > bestSeen.area) {
+          bestSeen = { l: fl.val, r: fr.val, area: a, h: Math.min(heights[fl.val], heights[fr.val]) };
+        }
+      }
+    }
+
+    const W = 420, H = 186, padL = 34, padR = 20, padT = 20, padB = 38, innerPadL = 16;
+    const plotW = W - padL - innerPadL - padR;
+    const plotH = H - padT - padB;
+    const xOf = (i) => padL + innerPadL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+    const yOf = (v) => padT + plotH - (v / maxH) * plotH;
+    const baseY = yOf(0);
+
+    let svg = '';
+    const stepTick = maxH <= 8 ? 1 : maxH <= 16 ? 2 : Math.ceil(maxH / 5);
+    for (let v = 0; v <= maxH; v += stepTick) {
+      const y = yOf(v);
+      svg +=
+        `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border-col)" stroke-width="0.9" opacity="0.6"></line>` +
+        `<text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${v}</text>`;
+    }
+
+    // Best seen container outline in subtle green dashed
+    if (bestSeen) {
+      const bx1 = xOf(bestSeen.l), bx2 = xOf(bestSeen.r), by = yOf(bestSeen.h);
+      svg += `<rect x="${bx1.toFixed(1)}" y="${by.toFixed(1)}" width="${Math.max(0, bx2 - bx1).toFixed(1)}" height="${Math.max(0, baseY - by).toFixed(1)}" fill="none" stroke="var(--success)" stroke-width="1.3" stroke-dasharray="4 3" opacity="0.7" rx="2"></rect>`;
+    }
+
+    // Current container shaded area
+    let trueCurArea = null;
+    let curW = 0;
+    let curWaterH = 0;
+    if (curL !== null && curR !== null && curL < curR) {
+      curW = curR - curL;
+      curWaterH = Math.min(heights[curL], heights[curR]);
+      trueCurArea = curW * curWaterH;
+      const wx1 = xOf(curL), wx2 = xOf(curR), wy = yOf(curWaterH);
+      svg +=
+        `<rect x="${wx1.toFixed(1)}" y="${wy.toFixed(1)}" width="${Math.max(0, wx2 - wx1).toFixed(1)}" height="${Math.max(0, baseY - wy).toFixed(1)}" fill="rgba(2, 132, 199, 0.24)" rx="2"></rect>` +
+        `<line x1="${wx1.toFixed(1)}" y1="${wy.toFixed(1)}" x2="${wx2.toFixed(1)}" y2="${wy.toFixed(1)}" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="4 3"></line>`;
+    }
+
+    // Vertical lines + pointer badges
+    for (let i = 0; i < n; i++) {
+      const x = xOf(i), y = yOf(heights[i]);
+      const isL = i === curL, isR = i === curR;
+      const isWall = isL || isR;
+      const col = isWall ? 'var(--danger, #dc2626)' : 'var(--fg)';
+      svg +=
+        `<line x1="${x.toFixed(1)}" y1="${baseY.toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${col}" stroke-width="${isWall ? '4.5' : '2.8'}" stroke-linecap="round" opacity="${isWall ? '1' : '0.68'}"></line>` +
+        `<text x="${x.toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="${isWall ? '700' : '500'}" fill="${isWall ? col : 'var(--fg-secondary)'}" font-family="var(--font-mono)">${heights[i]}</text>` +
+        `<text x="${x.toFixed(1)}" y="${(baseY + 13).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="${isWall ? '700' : '400'}" fill="${isWall ? col : 'var(--fg-muted)'}" font-family="var(--font-mono)">${i}</text>`;
+      if (isL || isR) {
+        const lbl = isL && isR ? `${lObj.name},${rObj.name}` : isL ? lObj.name : rObj.name;
+        const pw = Math.max(16, lbl.length * 6.5 + 8);
+        svg +=
+          `<rect x="${(x - pw / 2).toFixed(1)}" y="${(baseY + 18).toFixed(1)}" width="${pw.toFixed(1)}" height="14" rx="4" fill="var(--surface)" stroke="var(--danger, #dc2626)" stroke-width="1.2"></rect>` +
+          `<text x="${x.toFixed(1)}" y="${(baseY + 28).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">${esc(lbl)}</text>`;
+      }
+    }
+
+    if (trueCurArea !== null) {
+      const wx1 = xOf(curL), wx2 = xOf(curR), wy = yOf(curWaterH);
+      const badgeW = 140;
+      const bx = Math.max(padL + 4, Math.min(W - padR - badgeW - 4, (wx1 + wx2) / 2 - badgeW / 2));
+      const by = Math.min(baseY - 12, Math.max(padT + 14, (wy + baseY) / 2 + 4));
+      svg +=
+        `<rect x="${bx.toFixed(1)}" y="${(by - 13).toFixed(1)}" width="${badgeW}" height="20" rx="5" fill="var(--surface)" fill-opacity="0.93" stroke="var(--accent)" stroke-width="1.1"></rect>` +
+        `<text x="${(bx + badgeW / 2).toFixed(1)}" y="${by.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${curW} x ${curWaterH} = ${trueCurArea}</text>`;
+    }
+
+    svg +=
+      `<line x1="${padL}" y1="${padT - 4}" x2="${padL}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.2"></line>` +
+      `<line x1="${padL}" y1="${baseY.toFixed(1)}" x2="${W - padR + 4}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.2"></line>`;
+
+    let diagCls = '';
+    let diagMsg = 'Step through your pointers to compare each container area against your running best.';
+    const isReturn = frame?.event === 'return';
+    const prevPrims = idx > 0 ? extractPrimitivesMap(frames[idx - 1]) : {};
+    const curAreaChanged = curAreaObj && prevPrims[curAreaObj.name] !== curAreaObj.val;
+    if (curAreaObj && curAreaChanged && trueCurArea !== null && curAreaObj.val !== trueCurArea) {
+      diagCls = curAreaObj.val > trueCurArea ? 'is-danger' : 'is-warn';
+      diagMsg = `Area mismatch: your ${curAreaObj.name} = ${curAreaObj.val}, true container [${curL}..${curR}] is ${curW} x ${curWaterH} = ${trueCurArea} (check width or min height).`;
+    } else if (trueCurArea !== null) {
+      diagMsg = `Container [${curL}..${curR}]: width ${curW} x min(${heights[curL]}, ${heights[curR]}) = ${trueCurArea}${bestObj ? ` (your ${bestObj.name} = ${bestObj.val})` : ''}.`;
+    }
+    if (isReturn && bestObj) {
+      if (bestObj.val === optArea) {
+        diagCls = 'is-ok';
+        diagMsg = `Exact match: returned maximum container area ${optArea}.`;
+      } else {
+        diagCls = bestObj.val > optArea ? 'is-danger' : 'is-warn';
+        diagMsg = `${bestObj.val > optArea ? 'Overcounted' : 'Undercounted'}: returned ${bestObj.val}, expected ${optArea}. Check pointer movement (always move the shorter wall).`;
+      }
+    }
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live Container Area Visualiser</span>` +
+      `<div class="pt-rich-meta-pills">` +
+      (bestObj ? `<span class="stat-pill tabular" style="font-size:10.5px; padding:1px 7px;">Your ${esc(bestObj.name)}: ${bestObj.val}</span>` : '') +
+      `<span class="stat-pill tabular" style="font-size:10.5px; padding:1px 7px;">Expected: ${optArea}</span>` +
+      `</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live container area step">${svg}</svg>` +
+      `</div>` +
+      `<div class="pt-live-diag-bar ${diagCls}">` +
+      `<span>${esc(diagMsg)}</span>` +
+      `<span class="pt-live-legend">` +
+      `<span><span class="pt-live-dot" style="background:rgba(2,132,199,0.35); border:1px solid var(--accent);"></span>Active</span>` +
+      `<span><span class="pt-live-dot" style="border:1px dashed var(--success);"></span>Best seen</span>` +
+      `</span>` +
+      `</div>`
+    );
+  }
+
+  function renderLiveHistogramHtml(heights, frame) {
+    const n = heights.length;
+    const maxH = Math.max(1, ...heights);
+    let optArea = 0;
+    for (let i = 0; i < n; i++) {
+      let mh = heights[i];
+      for (let j = i; j < n; j++) {
+        mh = Math.min(mh, heights[j]);
+        optArea = Math.max(optArea, mh * (j - i + 1));
+      }
+    }
+
+    const prims = extractPrimitivesMap(frame);
+    const stkObj = findNamedList(frame, ['stack', 'stk', 'st']);
+    const leftArr = findNamedList(frame, ['left', 'prev_smaller', 'left_bound']);
+    const rightArr = findNamedList(frame, ['right', 'next_smaller', 'right_bound']);
+    const iObj = pickNamedNumber(prims, ['i', 'idx', 'index', 'pos']);
+    const curI = iObj && Number.isInteger(iObj.val) && iObj.val >= 0 && iObj.val < n ? iObj.val : null;
+    const bestObj = pickNamedNumber(prims, ['max_area', 'maxarea', 'ans', 'res', 'best', 'area']);
+    const hObj = pickNamedNumber(prims, ['h', 'height', 'bar_h', 'cur_h']);
+    const wObj = pickNamedNumber(prims, ['w', 'width']);
+
+    // Infer active rectangle bounds if available
+    let rectSpan = null;
+    if (leftArr && rightArr && curI !== null && leftArr.elements.length === n && rightArr.elements.length === n) {
+      const lB = leftArr.elements[curI];
+      const rB = rightArr.elements[curI];
+      if (Number.isInteger(lB) && Number.isInteger(rB) && rB > lB + 1) {
+        rectSpan = { l: lB + 1, r: Math.min(n - 1, rB - 1), h: heights[curI] };
+      }
+    } else if (hObj && wObj && curI !== null && wObj.val >= 1 && hObj.val > 0) {
+      const rIdx = Math.min(n - 1, curI - 1);
+      const lIdx = Math.max(0, rIdx - wObj.val + 1);
+      rectSpan = { l: lIdx, r: rIdx, h: hObj.val };
+    }
+
+    const barW = Math.min(44, Math.max(24, Math.floor(360 / n)));
+    const padL = 32, padT = 22, padB = 34, plotH = 114;
+    const W = padL + n * barW + 20;
+    const H = padT + plotH + padB;
+    const baseY = padT + plotH;
+    const hPx = (v) => (v / maxH) * plotH;
+    const stackSet = new Set(stkObj ? stkObj.elements : []);
+
+    let svg = '';
+    for (let i = 0; i < n; i++) {
+      const x = padL + i * barW;
+      const bh = hPx(heights[i]);
+      const inStk = stackSet.has(i);
+      const isCur = i === curI;
+      svg +=
+        `<rect x="${x + 2}" y="${(baseY - bh).toFixed(1)}" width="${barW - 4}" height="${bh.toFixed(1)}" fill="${inStk ? 'rgba(217, 119, 6, 0.16)' : 'var(--surface-2)'}" stroke="${isCur ? 'var(--accent)' : inStk ? 'var(--warn, #d97706)' : 'var(--border-col)'}" stroke-width="${isCur || inStk ? '1.8' : '1.1'}" rx="2"></rect>` +
+        `<text x="${(x + barW / 2).toFixed(1)}" y="${(baseY - bh - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="var(--fg-secondary)" font-family="var(--font-mono)">${heights[i]}</text>` +
+        `<text x="${(x + barW / 2).toFixed(1)}" y="${(baseY + 13).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isCur ? '700' : '400'}" fill="${isCur ? 'var(--accent)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${i}</text>`;
+      if (isCur) {
+        svg += `<text x="${(x + barW / 2).toFixed(1)}" y="${(baseY + 26).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${esc(iObj.name)}</text>`;
+      }
+    }
+
+    if (rectSpan) {
+      const rx = padL + rectSpan.l * barW + 2;
+      const rw = (rectSpan.r - rectSpan.l + 1) * barW - 4;
+      const rh = hPx(rectSpan.h);
+      const ry = baseY - rh;
+      const area = (rectSpan.r - rectSpan.l + 1) * rectSpan.h;
+      svg +=
+        `<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${Math.max(4, rw).toFixed(1)}" height="${rh.toFixed(1)}" fill="rgba(2, 132, 199, 0.28)" stroke="var(--accent)" stroke-width="2" rx="2"></rect>` +
+        `<text x="${(rx + rw / 2).toFixed(1)}" y="${(ry + rh / 2 + 4).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="750" fill="var(--accent)" font-family="var(--font-mono)">${area}</text>`;
+    }
+    svg += `<line x1="${padL}" y1="${baseY}" x2="${padL + n * barW}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1.2"></line>`;
+
+    const stkDesc = stkObj ? `Monotonic stack indices: [${stkObj.elements.join(', ')}]` : 'Scanning histogram bars';
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live Histogram Area Visualiser</span>` +
+      `<div class="pt-rich-meta-pills">` +
+      (bestObj ? `<span class="stat-pill tabular" style="font-size:10.5px; padding:1px 7px;">Your ${esc(bestObj.name)}: ${bestObj.val}</span>` : '') +
+      `<span class="stat-pill tabular" style="font-size:10.5px; padding:1px 7px;">Expected: ${optArea}</span>` +
+      `</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 500)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live histogram rectangle state">${svg}</svg>` +
+      `</div>` +
+      `<div class="pt-live-diag-bar"><span>${esc(stkDesc)}</span><span class="pt-live-legend"><span><span class="pt-live-dot" style="background:rgba(217,119,6,0.22); border:1px solid var(--warn);"></span>On stack</span><span><span class="pt-live-dot" style="background:rgba(2,132,199,0.32); border:1px solid var(--accent);"></span>Active rectangle</span></span></div>`
+    );
+  }
+
+  function renderLiveStockHtml(prices, frame) {
+    const n = prices.length;
+    const minP = Math.min(0, ...prices), maxP = Math.max(1, ...prices);
+    const span = Math.max(1, maxP - minP);
+    const prims = extractPrimitivesMap(frame);
+    const iObj = pickNamedNumber(prims, ['i', 'day', 'r', 'right', 'idx']);
+    const lObj = pickNamedNumber(prims, ['l', 'left', 'buy', 'min_idx']);
+    const minPriceObj = pickNamedNumber(prims, ['min_price', 'min_p', 'lowest', 'buy_price', 'minprice']);
+    const profObj = pickNamedNumber(prims, ['max_profit', 'profit', 'ans', 'res', 'best', 'maxprofit']);
+    const curI = iObj && Number.isInteger(iObj.val) && iObj.val >= 0 && iObj.val < n ? iObj.val : null;
+    const curL = lObj && Number.isInteger(lObj.val) && lObj.val >= 0 && lObj.val < n ? lObj.val : null;
+
+    const W = 400, H = 136, padL = 32, padR = 20, padT = 20, padB = 26;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const xOf = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+    const yOf = (v) => padT + plotH - ((v - minP) / span) * plotH;
+
+    let svg = '';
+    if (minPriceObj && minPriceObj.val >= minP && minPriceObj.val <= maxP) {
+      const my = yOf(minPriceObj.val);
+      svg +=
+        `<line x1="${padL}" y1="${my.toFixed(1)}" x2="${W - padR}" y2="${my.toFixed(1)}" stroke="var(--success)" stroke-width="1.3" stroke-dasharray="4 3"></line>` +
+        `<text x="${W - padR}" y="${Math.max(11, my - 4).toFixed(1)}" text-anchor="end" font-size="8.5" font-weight="650" fill="var(--success)" font-family="var(--font-mono)">${esc(minPriceObj.name)}=${minPriceObj.val}</text>`;
+    }
+    const poly = prices.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+    svg += `<polyline points="${poly}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"></polyline>`;
+    prices.forEach((v, i) => {
+      const cx = xOf(i), cy = yOf(v);
+      const isCur = i === curI, isBuy = i === curL;
+      const col = isCur ? 'var(--accent)' : isBuy ? 'var(--success)' : 'var(--fg-muted)';
+      svg +=
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isCur || isBuy ? 4.8 : 3.2}" fill="${isCur || isBuy ? col : 'var(--surface)'}" stroke="${col}" stroke-width="1.6"></circle>` +
+        `<text x="${cx.toFixed(1)}" y="${(cy - 8).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="${isCur || isBuy ? '700' : '500'}" fill="${isCur || isBuy ? col : 'var(--fg-secondary)'}" font-family="var(--font-mono)">${v}</text>` +
+        `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">d${i + 1}</text>`;
+    });
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live Stock Price Visualiser</span>` +
+      `<div class="pt-rich-meta-pills">` +
+      (minPriceObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">${esc(minPriceObj.name)}=${minPriceObj.val}</span>` : '') +
+      (profObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--success);">${esc(profObj.name)}=${profObj.val}</span>` : '') +
+      `</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live stock price execution state">${svg}</svg>` +
+      `</div>`
+    );
+  }
+
+  function renderLiveArrayWindowHtml(arrInfo, frame) {
+    const arr = arrInfo.elements;
+    const n = arr.length;
+    const prims = extractPrimitivesMap(frame);
+    const lObj = pickNamedNumber(prims, ['l', 'left', 'lo', 'low', 'start']);
+    const rObj = pickNamedNumber(prims, ['r', 'right', 'hi', 'high', 'end']);
+    const midObj = pickNamedNumber(prims, ['mid', 'm', 'pivot']);
+    const iObj = pickNamedNumber(prims, ['i', 'idx', 'curr']);
+    const jObj = pickNamedNumber(prims, ['j']);
+    const metricObj = pickNamedNumber(prims, ['ans', 'res', 'best', 'max_sum', 'curr_sum', 'window_sum', 'cur_sum', 'total', 'max_len', 'min_len']);
+
+    const lVal = lObj && Number.isInteger(lObj.val) && lObj.val >= 0 && lObj.val < n ? lObj.val : null;
+    const rVal = rObj && Number.isInteger(rObj.val) && rObj.val >= 0 && rObj.val < n ? rObj.val : null;
+    const midVal = midObj && Number.isInteger(midObj.val) && midObj.val >= 0 && midObj.val < n ? midObj.val : null;
+    const iVal = iObj && Number.isInteger(iObj.val) && iObj.val >= 0 && iObj.val < n ? iObj.val : null;
+    const jVal = jObj && Number.isInteger(jObj.val) && jObj.val >= 0 && jObj.val < n ? jObj.val : null;
+
+    const minV = Math.min(0, ...arr), maxV = Math.max(1, ...arr);
+    const span = Math.max(1, maxV - minV);
+    const cell = Math.min(40, Math.max(24, Math.floor(420 / n)));
+    const padL = 18, padR = 18, padT = 20, padB = 36, plotH = 82;
+    const W = padL + n * cell + padR;
+    const H = padT + plotH + padB;
+    const baseY = padT + plotH - ((0 - minV) / span) * plotH;
+
+    let svg = '';
+    if (lVal !== null && rVal !== null && lVal <= rVal) {
+      const wx = padL + lVal * cell;
+      const ww = (rVal - lVal + 1) * cell;
+      svg += `<rect x="${wx}" y="${padT - 4}" width="${ww}" height="${plotH + 8}" rx="5" fill="rgba(2, 132, 199, 0.10)" stroke="var(--accent)" stroke-width="1.2" stroke-dasharray="3 2"></rect>`;
+    }
+
+    for (let i = 0; i < n; i++) {
+      const x = padL + i * cell;
+      const v = arr[i];
+      const vY = padT + plotH - ((v - minV) / span) * plotH;
+      const bh = Math.max(3, Math.abs(baseY - vY));
+      const by = v >= 0 ? vY : baseY;
+      const inWin = lVal !== null && rVal !== null && i >= lVal && i <= rVal;
+      const isMid = i === midVal;
+      const fill = isMid ? 'rgba(217, 119, 6, 0.30)' : inWin ? 'rgba(2, 132, 199, 0.28)' : 'var(--surface-2)';
+      const stroke = isMid ? 'var(--warn, #d97706)' : inWin ? 'var(--accent)' : 'var(--border-col)';
+      svg +=
+        `<rect x="${x + 2.5}" y="${by.toFixed(1)}" width="${cell - 5}" height="${bh.toFixed(1)}" rx="2.5" fill="${fill}" stroke="${stroke}" stroke-width="1.3"></rect>` +
+        `<text x="${(x + cell / 2).toFixed(1)}" y="${(by - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${inWin || isMid ? '700' : '500'}" fill="var(--fg)" font-family="var(--font-mono)">${v}</text>` +
+        `<text x="${(x + cell / 2).toFixed(1)}" y="${(padT + plotH + 14).toFixed(1)}" text-anchor="middle" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">${i}</text>`;
+
+      const tags = [];
+      if (lVal === i) tags.push(lObj.name);
+      if (midVal === i) tags.push(midObj.name);
+      if (rVal === i) tags.push(rObj.name);
+      if (iVal === i && iVal !== lVal && iVal !== rVal && iVal !== midVal) tags.push(iObj.name);
+      if (jVal === i && jVal !== lVal && jVal !== rVal && jVal !== midVal && jVal !== iVal) tags.push(jObj.name);
+      if (tags.length) {
+        const txt = tags.join(',');
+        svg += `<text x="${(x + cell / 2).toFixed(1)}" y="${(padT + plotH + 27).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${isMid ? 'var(--warn)' : 'var(--accent)'}" font-family="var(--font-mono)">${esc(txt)}</text>`;
+      }
+    }
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live Array &amp; Pointer Visualiser: <code>${esc(arrInfo.name || 'nums')}</code></span>` +
+      `<div class="pt-rich-meta-pills">` +
+      (lVal !== null && rVal !== null && lVal <= rVal ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">Window [${lVal}..${rVal}] (len ${rVal - lVal + 1})</span>` : '') +
+      (metricObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--success);">${esc(metricObj.name)}=${metricObj.val}</span>` : '') +
+      `</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 520)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live array pointer window state">${svg}</svg>` +
+      `</div>`
+    );
+  }
+
+  function detectAndRenderLive1DVisual(frame, prevFrame) {
+    const prob = B()?.currentProblem?.() || null;
+    const lcNum = extractProblemLcNum(prob);
+    const history = getActiveTraceHistory(frame);
+
+    if (lcNum === 42) {
+      const arr = findPrimaryNumericList(frame, ['height', 'heights', 'bars', 'elevation', 'nums']);
+      if (arr && arr.elements.length >= 3) {
+        return renderLiveTrappingRainHtml(arr.elements, frame, prevFrame, history);
+      }
+    }
+    if (lcNum === 11) {
+      const arr = findPrimaryNumericList(frame, ['height', 'heights', 'bars', 'nums']);
+      if (arr && arr.elements.length >= 2) {
+        return renderLiveContainerWaterHtml(arr.elements, frame, history);
+      }
+    }
+    if (lcNum === 84) {
+      const arr = findPrimaryNumericList(frame, ['heights', 'height', 'bars', 'nums']);
+      if (arr && arr.elements.length >= 2) {
+        return renderLiveHistogramHtml(arr.elements, frame);
+      }
+    }
+    if ([121, 122, 123, 188, 309].includes(lcNum)) {
+      const arr = findPrimaryNumericList(frame, ['prices', 'nums', 'arr']);
+      if (arr && arr.elements.length >= 2) {
+        return renderLiveStockHtml(arr.elements, frame);
+      }
+    }
+
+    // General 1D bar/window overlay when frame has a 1D numeric array and at least 2 active pointers
+    const arr = findPrimaryNumericList(frame, ['nums', 'height', 'heights', 'arr', 'mountainArr', 'temperatures', 'piles', 'stones', 'prices']);
+    if (arr && arr.elements.length >= 3 && arr.elements.length <= 20) {
+      const prims = extractPrimitivesMap(frame);
+      const ptrHits = [
+        pickNamedNumber(prims, ['l', 'left', 'lo', 'low', 'start']),
+        pickNamedNumber(prims, ['r', 'right', 'hi', 'high', 'end']),
+        pickNamedNumber(prims, ['mid', 'm']),
+        pickNamedNumber(prims, ['i', 'idx']),
+        pickNamedNumber(prims, ['j']),
+      ].filter((x) => x && Number.isInteger(x.val) && x.val >= 0 && x.val < arr.elements.length);
+      const distinctNames = new Set(ptrHits.map((x) => x.name));
+      if (distinctNames.size >= 2) {
+        return renderLiveArrayWindowHtml(arr, frame);
+      }
+    }
+    return '';
+  }
+
   function onVisualiserFrame(frame, prevFrame) {
     v3State.lastFrame = frame || null;
     v3State.lastPrevFrame = prevFrame || null;
@@ -921,6 +1887,11 @@
     const graph = detectGraphAdjacency(frame);
     if (graph) {
       renderRichContent(renderGraphVisualHtml(graph, frame));
+      return;
+    }
+    const live1D = detectAndRenderLive1DVisual(frame, prevFrame);
+    if (live1D) {
+      renderRichContent(live1D);
       return;
     }
     strip.classList.remove('visible');
