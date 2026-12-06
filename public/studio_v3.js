@@ -1397,14 +1397,14 @@
       const lx2 = padL + (curL + 1) * cell;
       svg +=
         `<line x1="${padL}" y1="${ly.toFixed(1)}" x2="${lx2.toFixed(1)}" y2="${ly.toFixed(1)}" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="4 3"></line>` +
-        `<text x="${(padL + 4).toFixed(1)}" y="${Math.max(11, ly - 4).toFixed(1)}" font-size="8.5" font-weight="700" fill="var(--accent)" stroke="var(--bg-subtle)" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke" font-family="var(--font-mono)">${esc(curInfo.lMaxObj.name)}=${curLMax}</text>`;
+        `<text x="${(padL + 4).toFixed(1)}" y="${Math.max(11, ly - 4).toFixed(1)}" font-size="8.5" font-weight="700" fill="var(--accent)" stroke="var(--surface-2)" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke" font-family="var(--font-mono)">${esc(curInfo.lMaxObj.name)}=${curLMax}</text>`;
     }
     if (curRMax !== null && curR !== null && curR >= 0 && curR < n) {
       const ry = baseY - curRMax * unitPx;
       const rx1 = padL + curR * cell;
       svg +=
         `<line x1="${rx1.toFixed(1)}" y1="${ry.toFixed(1)}" x2="${(padL + plotW).toFixed(1)}" y2="${ry.toFixed(1)}" stroke="var(--danger, #dc2626)" stroke-width="1.6" stroke-dasharray="4 3"></line>` +
-        `<text x="${(padL + plotW - 4).toFixed(1)}" y="${Math.max(11, ry - 4).toFixed(1)}" text-anchor="end" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" stroke="var(--bg-subtle)" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke" font-family="var(--font-mono)">${esc(curInfo.rMaxObj.name)}=${curRMax}</text>`;
+        `<text x="${(padL + plotW - 4).toFixed(1)}" y="${Math.max(11, ry - 4).toFixed(1)}" text-anchor="end" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" stroke="var(--surface-2)" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke" font-family="var(--font-mono)">${esc(curInfo.rMaxObj.name)}=${curRMax}</text>`;
     }
 
     // Optional prefix/suffix array step overlays
@@ -2045,7 +2045,7 @@
           const hasActivePtr = labels.some((l) => ['curr', 'cur', 'prev', 'pre', 'slow', 'fast', 'next', 'nxt'].includes(l.toLowerCase()));
           const stroke = hasActivePtr ? 'var(--accent)' : 'var(--border-col)';
           const fill = isDummy
-            ? 'var(--bg-subtle)'
+            ? 'var(--surface-2)'
             : hasActivePtr
             ? 'color-mix(in srgb, var(--accent) 12%, var(--surface))'
             : 'var(--surface)';
