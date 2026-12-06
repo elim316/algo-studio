@@ -241,6 +241,46 @@
         margin-right: 4px;
         vertical-align: middle;
       }
+      .pt-live-chips {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px;
+        margin-top: 2px;
+      }
+      .pt-live-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 7px;
+        border-radius: 5px;
+        border: 1px solid var(--border-col);
+        background: var(--surface);
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        color: var(--fg);
+        font-variant-numeric: tabular-nums;
+      }
+      .pt-live-chip.is-ok {
+        border-color: color-mix(in srgb, var(--success) 55%, var(--border-col));
+        background: color-mix(in srgb, var(--success) 12%, var(--surface));
+        color: var(--success);
+      }
+      .pt-live-chip.is-warn {
+        border-color: color-mix(in srgb, var(--warn) 55%, var(--border-col));
+        background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+        color: var(--warn);
+      }
+      .pt-live-chip.is-danger {
+        border-color: color-mix(in srgb, var(--danger) 55%, var(--border-col));
+        background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+        color: var(--danger);
+      }
+      .pt-live-chip.is-accent {
+        border-color: color-mix(in srgb, var(--accent) 55%, var(--border-col));
+        background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+        color: var(--accent);
+      }
 
       /* 6. Problem Statement & Example SVG Diagrams */
       .prob-example-diagram {
@@ -1755,8 +1795,8 @@
     const arr = arrInfo.elements;
     const n = arr.length;
     const prims = extractPrimitivesMap(frame);
-    const lObj = pickNamedNumber(prims, ['l', 'left', 'lo', 'low', 'start']);
-    const rObj = pickNamedNumber(prims, ['r', 'right', 'hi', 'high', 'end']);
+    const lObj = pickNamedNumber(prims, ['l', 'left', 'lo', 'low', 'start', 'slow']);
+    const rObj = pickNamedNumber(prims, ['r', 'right', 'hi', 'high', 'end', 'fast']);
     const midObj = pickNamedNumber(prims, ['mid', 'm', 'pivot']);
     const iObj = pickNamedNumber(prims, ['i', 'idx', 'curr']);
     const jObj = pickNamedNumber(prims, ['j']);
@@ -1824,50 +1864,1864 @@
     );
   }
 
+  function buildContextFrame(frame) {
+    if (!frame || !Array.isArray(frame.callFrames) || frame.callFrames.length <= 1) return frame;
+    const mergedVars = [...(frame.frameVars || [])];
+    const seen = new Set(mergedVars.map((v) => String(v.name || '')));
+    // Pull non-shadowed vars from outer frames (e.g. during <genexpr>, cross(), find(), _add())
+    for (let k = frame.callFrames.length - 2; k >= 0; k--) {
+      for (const v of frame.callFrames[k]?.vars || []) {
+        const nm = String(v.name || '');
+        if (nm && !seen.has(nm)) {
+          seen.add(nm);
+          mergedVars.push(v);
+        }
+      }
+    }
+    return { ...frame, frameVars: mergedVars };
+  }
+
+  function findNamedAnyList(frame, names) {
+    const objs = frame?.heapObjects || [];
+    const refLabels = buildRefLabelsMap(frame);
+    const want = new Set(names.map((s) => s.toLowerCase()));
+    for (const o of objs) {
+      if (!['list', 'deque', 'tuple'].includes(o.type) || !Array.isArray(o.elements)) continue;
+      const labels = refLabels.get(o.id) || [];
+      if (labels.some((l) => want.has(l.toLowerCase()))) {
+        return { id: o.id, name: labels[0] || '', labels, type: o.type, elements: o.elements };
+      }
+    }
+    return null;
+  }
+
+  function findNamedDict(frame, names) {
+    const objs = frame?.heapObjects || [];
+    const refLabels = buildRefLabelsMap(frame);
+    const want = new Set(names.map((s) => s.toLowerCase()));
+    for (const o of objs) {
+      if (o.type !== 'dict' || !Array.isArray(o.entries)) continue;
+      const labels = refLabels.get(o.id) || [];
+      if (labels.some((l) => want.has(l.toLowerCase()))) {
+        return { id: o.id, name: labels[0] || '', labels, entries: o.entries };
+      }
+    }
+    return null;
+  }
+
+  function findNamedString(frame, names) {
+    const want = names.map((s) => s.toLowerCase());
+    const vars = frame?.frameVars || [];
+    for (const target of want) {
+      for (const v of vars) {
+        if (v.kind === 'primitive' && v.type === 'str' && typeof v.value === 'string' && String(v.name || '').toLowerCase() === target) {
+          if (v.value.length >= 1 && v.value.length <= 48) {
+            return { name: v.name, val: v.value };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function isInfLike(v) {
+    if (v === Infinity || v === -Infinity) return true;
+    if (typeof v === 'string' && /^-?inf$/i.test(v.trim())) return true;
+    if (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) >= 1e8) return true;
+    return false;
+  }
+
+  function fmtCellVal(v) {
+    if (v === null || v === undefined) return 'None';
+    if (v === Infinity || (typeof v === 'string' && /^inf$/i.test(v.trim())) || (typeof v === 'number' && v >= 1e8)) return '∞';
+    if (v === -Infinity || (typeof v === 'string' && /^-inf$/i.test(v.trim())) || (typeof v === 'number' && v <= -1e8)) return '-∞';
+    if (typeof v === 'number') return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(2)));
+    const s = String(v);
+    return s.length > 8 ? s.slice(0, 7) + '..' : s;
+  }
+
+  // 1. Live Horizontal Linked List Chain + LRU Cache Visualiser
+  function detectAndRenderLiveLinkedList(frame, lcNum) {
+    const objs = frame?.heapObjects || [];
+    const byId = new Map(objs.map((o) => [o.id, o]));
+    const refLabels = buildRefLabelsMap(frame);
+
+    const listNodes = objs.filter((o) => {
+      if (o.type !== 'instance' || !Array.isArray(o.fields)) return false;
+      const names = new Set(o.fields.map((f) => f.name));
+      const isNodeCls = /listnode|node/i.test(String(o.className || ''));
+      return (names.has('val') || names.has('value') || names.has('key')) && names.has('next') && !names.has('left') && !names.has('right') && (isNodeCls || names.has('next'));
+    });
+
+    if (listNodes.length) {
+      const nodeIds = new Set(listNodes.map((n) => n.id));
+      const nextOf = new Map();
+      const valOf = new Map();
+      const inDeg = new Map();
+      listNodes.forEach((n) => inDeg.set(n.id, 0));
+
+      for (const n of listNodes) {
+        const vf = (n.fields || []).find((f) => f.name === 'val' || f.name === 'value' || f.name === 'key');
+        const nf = (n.fields || []).find((f) => f.name === 'next');
+        valOf.set(n.id, vf ? fmtCellVal(vf.value) : '?');
+        if (nf && nf.kind === 'ref' && nf.refId && nodeIds.has(nf.refId)) {
+          nextOf.set(n.id, nf.refId);
+          inDeg.set(nf.refId, (inDeg.get(nf.refId) || 0) + 1);
+        } else {
+          nextOf.set(n.id, null);
+        }
+      }
+
+      // Discover chains cleanly: named heads first, then in-degree 0 roots, then remaining cycle nodes
+      const visitedGlobal = new Set();
+      const chains = [];
+      const rootPriority = [];
+      const headOrder = ['dummy', 'head', 'l1', 'l2', 'list1', 'list2', 'curr', 'cur', 'prev', 'pre', 'slow', 'fast'];
+      for (const hName of headOrder) {
+        for (const v of frame?.frameVars || []) {
+          if (v.kind === 'ref' && nodeIds.has(v.refId) && String(v.name || '').toLowerCase() === hName) {
+            if (!rootPriority.includes(v.refId)) rootPriority.push(v.refId);
+          }
+        }
+      }
+      for (const n of listNodes) {
+        if ((inDeg.get(n.id) || 0) === 0 && !rootPriority.includes(n.id)) rootPriority.push(n.id);
+      }
+      for (const n of listNodes) {
+        if (!rootPriority.includes(n.id)) rootPriority.push(n.id);
+      }
+
+      let cycleNote = '';
+      for (const startId of rootPriority) {
+        if (visitedGlobal.has(startId) || chains.length >= 3) continue;
+        const nodes = [];
+        const localIdx = new Map();
+        let cur = startId;
+        let cycleToIdx = -1;
+        let mergesIntoOther = null;
+        while (cur && nodes.length < 12) {
+          if (localIdx.has(cur)) {
+            cycleToIdx = localIdx.get(cur);
+            cycleNote = `Cycle detected: node ${valOf.get(nodes[nodes.length - 1])} points back to node ${valOf.get(cur)}.`;
+            break;
+          }
+          if (visitedGlobal.has(cur)) {
+            mergesIntoOther = valOf.get(cur);
+            break;
+          }
+          localIdx.set(cur, nodes.length);
+          visitedGlobal.add(cur);
+          nodes.push(cur);
+          cur = nextOf.get(cur) || null;
+        }
+        if (nodes.length) chains.push({ nodes, cycleToIdx, mergesIntoOther });
+      }
+
+      const ptrColor = (nm) => {
+        const l = nm.toLowerCase();
+        if (['prev', 'pre', 'p'].includes(l)) return 'var(--warn, #d97706)';
+        if (['curr', 'cur', 'node'].includes(l)) return 'var(--accent)';
+        if (['next', 'nxt', 't', 'tmp', 'temp'].includes(l)) return 'var(--violet, #7c3aed)';
+        if (['slow'].includes(l)) return 'var(--success)';
+        if (['fast'].includes(l)) return 'var(--danger, #dc2626)';
+        return 'var(--fg-secondary)';
+      };
+
+      const maxCols = Math.max(1, ...chains.map((c) => c.nodes.length));
+      const boxW = 46, boxH = 28, gapX = 28, padL = 22, rowH = 74, padT = 30;
+      const W = Math.max(320, padL + maxCols * (boxW + gapX) + 52);
+      const H = Math.max(106, padT + chains.length * rowH + (cycleNote ? 14 : 4));
+
+      let svg =
+        `<defs><marker id="pt-ll-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--fg-muted)"></path></marker>` +
+        `<marker id="pt-ll-cyc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--danger, #dc2626)"></path></marker></defs>`;
+
+      chains.forEach((chain, ci) => {
+        const y = padT + ci * rowH;
+        chain.nodes.forEach((nid, ni) => {
+          const x = padL + ni * (boxW + gapX);
+          const labels = (refLabels.get(nid) || []).slice(0, 3);
+          const isDummy = labels.some((l) => l.toLowerCase() === 'dummy');
+          const hasActivePtr = labels.some((l) => ['curr', 'cur', 'prev', 'pre', 'slow', 'fast', 'next', 'nxt'].includes(l.toLowerCase()));
+          const stroke = hasActivePtr ? 'var(--accent)' : 'var(--border-col)';
+          const fill = isDummy
+            ? 'var(--bg-subtle)'
+            : hasActivePtr
+            ? 'color-mix(in srgb, var(--accent) 12%, var(--surface))'
+            : 'var(--surface)';
+
+          svg +=
+            `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${hasActivePtr ? 1.8 : 1.2}" ${isDummy ? 'stroke-dasharray="3 2"' : ''}></rect>` +
+            `<line x1="${x + boxW - 13}" y1="${y + 3}" x2="${x + boxW - 13}" y2="${y + boxH - 3}" stroke="var(--border-col)" stroke-width="0.9"></line>` +
+            `<circle cx="${x + boxW - 6.5}" cy="${y + boxH / 2}" r="2.3" fill="${hasActivePtr ? 'var(--accent)' : 'var(--fg-muted)'}"></circle>` +
+            `<text x="${x + (boxW - 13) / 2}" y="${y + boxH / 2 + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--fg)" font-family="var(--font-mono)">${esc(valOf.get(nid))}</text>`;
+
+          if (labels.length) {
+            const pillTxt = labels.join(',');
+            const col = ptrColor(labels[0]);
+            const pw = Math.max(24, pillTxt.length * 6.2 + 10);
+            const px = Math.max(4, x + boxW / 2 - pw / 2);
+            svg +=
+              `<rect x="${px.toFixed(1)}" y="${y - 21}" width="${pw.toFixed(1)}" height="15" rx="4" fill="var(--surface)" stroke="${col}" stroke-width="1.1"></rect>` +
+              `<text x="${(px + pw / 2).toFixed(1)}" y="${y - 10.5}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${col}" font-family="var(--font-mono)">${esc(pillTxt)}</text>`;
+          }
+
+          if (ni < chain.nodes.length - 1) {
+            svg += `<line x1="${x + boxW}" y1="${y + boxH / 2}" x2="${x + boxW + gapX - 2}" y2="${y + boxH / 2}" stroke="var(--fg-muted)" stroke-width="1.5" marker-end="url(#pt-ll-arr)"></line>`;
+          } else if (chain.cycleToIdx >= 0) {
+            const tx = padL + chain.cycleToIdx * (boxW + gapX) + boxW / 2;
+            const sx = x + boxW - 6;
+            const arcY = y + boxH + 22;
+            svg +=
+              `<path d="M ${sx} ${y + boxH} Q ${(sx + tx) / 2} ${arcY + 12} ${tx} ${y + boxH + 2}" fill="none" stroke="var(--danger, #dc2626)" stroke-width="1.7" stroke-dasharray="4 2" marker-end="url(#pt-ll-cyc)"></path>` +
+              `<text x="${((sx + tx) / 2).toFixed(1)}" y="${arcY + 10}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">cycle</text>`;
+          } else if (chain.mergesIntoOther !== null) {
+            svg +=
+              `<line x1="${x + boxW}" y1="${y + boxH / 2}" x2="${x + boxW + 18}" y2="${y + boxH / 2}" stroke="var(--accent)" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#pt-ll-arr)"></line>` +
+              `<text x="${x + boxW + 24}" y="${y + boxH / 2 + 3.5}" font-size="9.5" font-weight="650" fill="var(--accent)" font-family="var(--font-mono)">→ (${esc(chain.mergesIntoOther)})</text>`;
+          } else {
+            svg +=
+              `<line x1="${x + boxW}" y1="${y + boxH / 2}" x2="${x + boxW + 16}" y2="${y + boxH / 2}" stroke="var(--fg-muted)" stroke-width="1.3" marker-end="url(#pt-ll-arr)"></line>` +
+              `<text x="${x + boxW + 21}" y="${y + boxH / 2 + 3.5}" font-size="9.5" fill="var(--fg-muted)" font-family="var(--font-mono)">None</text>`;
+          }
+        });
+      });
+
+      const nullPtrs = (frame?.frameVars || [])
+        .filter((v) => v.kind === 'primitive' && v.value === null && ['head', 'prev', 'pre', 'curr', 'cur', 'next', 'nxt', 'slow', 'fast', 't', 'l1', 'l2'].includes(String(v.name || '').toLowerCase()))
+        .map((v) => `${v.name}=None`);
+      const diagCls = cycleNote ? 'is-warn' : '';
+      const diagMsg = cycleNote || (chains.length > 1
+        ? `Split into ${chains.length} active chains (${listNodes.length} nodes total)${nullPtrs.length ? ', ' + nullPtrs.join(', ') : ''}.`
+        : `${listNodes.length} live nodes${nullPtrs.length ? ', ' + nullPtrs.join(', ') : ' (follow pointer badges above each node)'}.`);
+
+      return (
+        `<div class="pt-rich-header">` +
+        `<span class="pt-rich-title">Live Linked List Visualiser <span class="stat-pill tabular">${listNodes.length} nodes</span></span>` +
+        `<div class="pt-rich-meta-pills"><span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">${chains.length} chain${chains.length === 1 ? '' : 's'}</span></div>` +
+        `</div>` +
+        `<div class="pt-rich-canvas-scroll">` +
+        `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 560)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live linked list pointer state">${svg}</svg>` +
+        `</div>` +
+        `<div class="pt-live-diag-bar ${diagCls}"><span>${esc(diagMsg)}</span></div>`
+      );
+    }
+
+    // Fallback: LRU Cache live slot ribbon (LC 146)
+    if (lcNum === 146) {
+      const cacheDict = findNamedDict(frame, ['cache', 'mp', 'map', 'store', 'od', 'nodes']);
+      const prims = extractPrimitivesMap(frame);
+      const capObj = pickNamedNumber(prims, ['capacity', 'cap']);
+      const opList = findNamedAnyList(frame, ['op']);
+      if (cacheDict && capObj && capObj.val > 0 && capObj.val <= 12) {
+        const cap = capObj.val;
+        const entries = cacheDict.entries || [];
+        const activeKey = prims.k !== undefined ? prims.k : prims.key;
+        const slots = [];
+        for (let i = 0; i < cap; i++) {
+          const ent = entries[i];
+          if (ent) {
+            const isHit = activeKey !== undefined && String(ent[0]) === String(activeKey);
+            const rawV = String(ent[1] ?? '');
+            const cleanV = rawV.includes('object at 0x') ? 'node' : fmtCellVal(ent[1]);
+            slots.push(`<span class="pt-live-chip ${isHit ? 'is-accent' : ''}">k=${esc(ent[0])} : ${esc(cleanV)}</span>`);
+          } else {
+            slots.push(`<span class="pt-live-chip" style="opacity:0.45; border-style:dashed;">empty slot</span>`);
+          }
+        }
+        const opStr = opList ? opList.elements.join(' ') : (activeKey !== undefined ? `key=${activeKey}` : 'Stepping LRU operations');
+        return (
+          `<div class="pt-rich-header">` +
+          `<span class="pt-rich-title">Live LRU Cache Visualiser</span>` +
+          `<div class="pt-rich-meta-pills"><span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">Size ${entries.length} / ${cap}</span></div>` +
+          `</div>` +
+          `<div class="pt-live-chips">${slots.join('')}</div>` +
+          `<div class="pt-live-diag-bar"><span>Current op: ${esc(opStr)}</span><span class="muted" style="font-size:10.5px;">Capacity ${cap}</span></div>`
+        );
+      }
+    }
+    return '';
+  }
+
+  // 2. Live Interval Timeline & Skyline Sweep Line Visualiser
+  function detectAndRenderLiveIntervals(frame, lcNum) {
+    const prims = extractPrimitivesMap(frame);
+
+    // Mode A: Skyline Problem (LC 218) or buildings [L, R, H]
+    const bldObj = findNamedAnyList(frame, ['buildings']);
+    if (lcNum === 218 || (bldObj && bldObj.elements.length >= 2 && bldObj.elements.every((e) => Array.isArray(e) && e.length === 3 && e.every((x) => typeof x === 'number')))) {
+      const blds = (bldObj ? bldObj.elements : []).filter((e) => Array.isArray(e) && e.length === 3);
+      if (blds.length >= 2) {
+        const resObj = findNamedAnyList(frame, ['res', 'ans', 'skyline', 'out']);
+        const resPts = (resObj ? resObj.elements : []).filter((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'number');
+        const minX = Math.min(...blds.map((b) => b[0]));
+        const maxX = Math.max(...blds.map((b) => b[1]));
+        const maxH = Math.max(1, ...blds.map((b) => b[2]));
+        const spanX = Math.max(1, maxX - minX);
+        const curXObj = pickNamedNumber(prims, ['x', 'pos', 'left', 'l']);
+        const curMaxObj = pickNamedNumber(prims, ['cur_max', 'max_h', 'curr_h', 'h', 'prev']);
+
+        const W = 440, H = 170, padL = 34, padR = 18, padT = 22, padB = 26;
+        const plotW = W - padL - padR, plotH = H - padT - padB;
+        const xOf = (v) => padL + ((v - minX) / spanX) * plotW;
+        const yOf = (h) => padT + plotH - (h / maxH) * plotH;
+        const baseY = yOf(0);
+
+        let svg = '';
+        for (const [l, r, h] of blds) {
+          const x1 = xOf(l), x2 = xOf(r), y = yOf(h);
+          svg += `<rect x="${x1.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, x2 - x1).toFixed(1)}" height="${Math.max(2, baseY - y).toFixed(1)}" fill="var(--fg)" fill-opacity="0.10" stroke="var(--fg-muted)" stroke-width="1" rx="1.5"></rect>`;
+        }
+
+        // Draw skyline contour produced so far
+        const validPts = resPts.filter((p) => p[0] >= minX && p[0] <= maxX);
+        if (validPts.length) {
+          let pathD = `M ${xOf(validPts[0][0]).toFixed(1)} ${baseY.toFixed(1)}`;
+          for (let k = 0; k < validPts.length; k++) {
+            const [px, py] = validPts[k];
+            const sx = xOf(px), sy = yOf(py);
+            if (k === 0) {
+              pathD += ` L ${sx.toFixed(1)} ${sy.toFixed(1)}`;
+            } else {
+              const prevY = yOf(validPts[k - 1][1]);
+              pathD += ` L ${sx.toFixed(1)} ${prevY.toFixed(1)} L ${sx.toFixed(1)} ${sy.toFixed(1)}`;
+            }
+          }
+          const lastP = validPts[validPts.length - 1];
+          const sweepEnd = curXObj && curXObj.val >= lastP[0] && curXObj.val <= maxX ? curXObj.val : lastP[0];
+          pathD += ` L ${xOf(sweepEnd).toFixed(1)} ${yOf(lastP[1]).toFixed(1)}`;
+          svg += `<path d="${pathD}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round"></path>`;
+          validPts.forEach(([px, py]) => {
+            svg += `<circle cx="${xOf(px).toFixed(1)}" cy="${yOf(py).toFixed(1)}" r="3.4" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.2"></circle>`;
+          });
+        }
+
+        if (curXObj && curXObj.val >= minX && curXObj.val <= maxX) {
+          const sx = xOf(curXObj.val);
+          svg +=
+            `<line x1="${sx.toFixed(1)}" y1="${padT - 4}" x2="${sx.toFixed(1)}" y2="${baseY.toFixed(1)}" stroke="var(--danger, #dc2626)" stroke-width="1.5" stroke-dasharray="4 3"></line>` +
+            `<text x="${sx.toFixed(1)}" y="${padT - 7}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">x=${curXObj.val}</text>`;
+        }
+
+        svg +=
+          `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.1"></line>` +
+          `<line x1="${padL}" y1="${baseY.toFixed(1)}" x2="${W - padR}" y2="${baseY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1.1"></line>` +
+          `<text x="${padL}" y="${H - 8}" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">${minX}</text>` +
+          `<text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">${maxX}</text>` +
+          `<text x="${padL - 6}" y="${padT + 4}" text-anchor="end" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">${maxH}</text>` +
+          `<text x="${padL - 6}" y="${baseY + 3}" text-anchor="end" font-size="9" fill="var(--fg-muted)" font-family="var(--font-mono)">0</text>`;
+
+        return (
+          `<div class="pt-rich-header">` +
+          `<span class="pt-rich-title">Live Skyline Sweep Visualiser</span>` +
+          `<div class="pt-rich-meta-pills">` +
+          (curXObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--danger);">sweep x=${curXObj.val}</span>` : '') +
+          (curMaxObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--accent);">cur_max=${curMaxObj.val}</span>` : '') +
+          `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">${validPts.length} key pts</span>` +
+          `</div>` +
+          `</div>` +
+          `<div class="pt-rich-canvas-scroll">` +
+          `<svg class="pt-live-area-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live skyline sweep line">${svg}</svg>` +
+          `</div>` +
+          `<div class="pt-live-diag-bar"><span>Blue contour traces accepted skyline key points as the vertical sweep line advances.</span></div>`
+        );
+      }
+    }
+
+    // Mode B: Horizontal Intervals / Meetings / Weighted Job Scheduling
+    const intervalLcSet = new Set([56, 57, 252, 253, 435, 452, 699, 715, 729, 731, 732, 1235]);
+    const ivObj = findNamedAnyList(frame, ['intervals', 'meetings', 'ranges', 'bookings', 'positions', 'points']);
+    const startArr = findNamedList(frame, ['starttime', 'starts']);
+    const endArr = findNamedList(frame, ['endtime', 'ends']);
+    const profArr = findNamedList(frame, ['profit', 'profits', 'weights']);
+
+    let bars = [];
+    if (startArr && endArr && startArr.elements.length === endArr.elements.length && startArr.elements.length >= 2 && startArr.elements.length <= 12) {
+      bars = startArr.elements.map((s, idx) => ({
+        s,
+        e: endArr.elements[idx],
+        label: profArr && profArr.elements[idx] !== undefined ? `[${s},${endArr.elements[idx]}] ($${profArr.elements[idx]})` : `[${s}, ${endArr.elements[idx]}]`,
+      }));
+    } else if (ivObj && (intervalLcSet.has(lcNum) || ['intervals', 'meetings', 'ranges', 'bookings'].includes(ivObj.name.toLowerCase()))) {
+      const raw = ivObj.elements.filter((it) => Array.isArray(it) && it.length === 2 && typeof it[0] === 'number' && typeof it[1] === 'number' && it[1] >= it[0]);
+      if (raw.length >= 2 && raw.length <= 12) {
+        bars = raw.map(([s, e]) => ({ s, e, label: `[${s}, ${e}]` }));
+      }
+    }
+    if (!bars.length) return '';
+
+    const mergedObj = findNamedAnyList(frame, ['merged', 'res', 'ans', 'out']);
+    const mergedBars = mergedObj && Array.isArray(mergedObj.elements)
+      ? mergedObj.elements.filter((it) => Array.isArray(it) && it.length === 2 && typeof it[0] === 'number' && typeof it[1] === 'number').slice(0, 8)
+      : [];
+    const dpObj = findNamedList(frame, ['dp']);
+    const curSObj = pickNamedNumber(prims, ['s', 'l', 'start', 'st']);
+    const curEObj = pickNamedNumber(prims, ['e', 'r', 'end', 'en']);
+    const curIObj = pickNamedNumber(prims, ['i', 'idx']);
+    const ansObj = pickNamedNumber(prims, ['ans', 'res', 'rooms', 'count', 'cand', 'best']);
+
+    const allX = bars.flatMap((b) => [b.s, b.e]).concat(mergedBars.flatMap((b) => [b[0], b[1]]));
+    const minX = Math.min(...allX);
+    const maxX = Math.max(...allX);
+    const spanX = Math.max(1, maxX - minX);
+
+    const rowH = 22;
+    const padL = 24, padR = 24, padT = 16, padB = 26;
+    const totalRows = bars.length + (mergedBars.length ? mergedBars.length + 1 : 0);
+    const W = 440;
+    const H = Math.max(108, padT + totalRows * rowH + padB);
+    const plotW = W - padL - padR;
+    const xOf = (v) => padL + ((v - minX) / spanX) * plotW;
+
+    let activeIdx = -1;
+    if (curSObj && curEObj) {
+      activeIdx = bars.findIndex((b) => b.s === curSObj.val && b.e === curEObj.val);
+    }
+    if (activeIdx < 0 && curIObj && Number.isInteger(curIObj.val) && curIObj.val >= 0 && curIObj.val < bars.length) {
+      activeIdx = curIObj.val;
+    }
+
+    let svg = '';
+    const activeBar = activeIdx >= 0 ? bars[activeIdx] : null;
+    let overlapCount = 0;
+
+    bars.forEach((b, idx) => {
+      const y = padT + idx * rowH;
+      const x1 = xOf(b.s), x2 = Math.max(x1 + 8, xOf(b.e));
+      const isAct = idx === activeIdx;
+      const isOver = !isAct && activeBar && Math.max(b.s, activeBar.s) < Math.min(b.e, activeBar.e);
+      if (isOver) overlapCount++;
+      const fill = isAct
+        ? 'rgba(2, 132, 199, 0.28)'
+        : isOver
+        ? 'rgba(217, 119, 6, 0.22)'
+        : 'var(--surface-2)';
+      const stroke = isAct ? 'var(--accent)' : isOver ? 'var(--warn, #d97706)' : 'var(--border-col)';
+      svg +=
+        `<rect x="${x1.toFixed(1)}" y="${y}" width="${(x2 - x1).toFixed(1)}" height="16" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="${isAct || isOver ? 1.6 : 1.1}"></rect>` +
+        `<text x="${(x1 + (x2 - x1) / 2).toFixed(1)}" y="${y + 11.5}" text-anchor="middle" font-size="8.5" font-weight="${isAct ? '700' : '500'}" fill="${isAct ? 'var(--accent)' : isOver ? 'var(--warn)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(b.label)}</text>`;
+    });
+
+    if (mergedBars.length) {
+      const sepY = padT + bars.length * rowH + 6;
+      svg += `<line x1="${padL}" y1="${sepY}" x2="${W - padR}" y2="${sepY}" stroke="var(--border-col)" stroke-width="1" stroke-dasharray="3 2"></line>`;
+      mergedBars.forEach(([s, e], idx) => {
+        const y = sepY + 8 + idx * rowH;
+        const x1 = xOf(s), x2 = Math.max(x1 + 8, xOf(e));
+        svg +=
+          `<rect x="${x1.toFixed(1)}" y="${y}" width="${(x2 - x1).toFixed(1)}" height="15" rx="4" fill="rgba(21, 128, 61, 0.22)" stroke="var(--success)" stroke-width="1.4"></rect>` +
+          `<text x="${(x1 + (x2 - x1) / 2).toFixed(1)}" y="${y + 11}" text-anchor="middle" font-size="8.5" font-weight="650" fill="var(--success)" font-family="var(--font-mono)">[${s}, ${e}]</text>`;
+      });
+    }
+
+    const axisY = H - padB + 4;
+    svg += `<line x1="${padL}" y1="${axisY}" x2="${W - padR}" y2="${axisY}" stroke="var(--fg-muted)" stroke-width="1.1"></line>`;
+    const ticks = 4;
+    for (let t = 0; t <= ticks; t++) {
+      const val = Math.round(minX + (spanX * t) / ticks);
+      const tx = xOf(val);
+      svg +=
+        `<line x1="${tx.toFixed(1)}" y1="${axisY}" x2="${tx.toFixed(1)}" y2="${axisY + 4}" stroke="var(--fg-muted)" stroke-width="1"></line>` +
+        `<text x="${tx.toFixed(1)}" y="${axisY + 14}" text-anchor="middle" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${val}</text>`;
+    }
+
+    const diagMsg = activeBar
+      ? `Active ${activeBar.label}${overlapCount ? ` overlaps ${overlapCount} other interval${overlapCount === 1 ? '' : 's'} (highlighted in amber)` : ' has no strict overlaps with other bars'}.`
+      : `Timeline spans [${minX}..${maxX}] across ${bars.length} intervals.`;
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live Interval Timeline Visualiser</span>` +
+      `<div class="pt-rich-meta-pills">` +
+      (ansObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--accent);">${esc(ansObj.name)}=${ansObj.val}</span>` : '') +
+      (dpObj && dpObj.elements.length ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--success);">dp max=${dpObj.elements[dpObj.elements.length - 1]}</span>` : '') +
+      `</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live interval timeline state">${svg}</svg>` +
+      `</div>` +
+      `<div class="pt-live-diag-bar ${overlapCount ? 'is-warn' : ''}">` +
+      `<span>${esc(diagMsg)}</span>` +
+      `<span class="pt-live-legend">` +
+      `<span><span class="pt-live-dot" style="background:rgba(2,132,199,0.32); border:1px solid var(--accent);"></span>Active</span>` +
+      `<span><span class="pt-live-dot" style="background:rgba(217,119,6,0.28); border:1px solid var(--warn);"></span>Overlap</span>` +
+      (mergedBars.length ? `<span><span class="pt-live-dot" style="background:rgba(21,128,61,0.28); border:1px solid var(--success);"></span>Output</span>` : '') +
+      `</span>` +
+      `</div>`
+    );
+  }
+
+  // 3. Live Monotonic Stack & Sliding-Window Deque Visualiser (LC 739, 239, 496, 503, 853, 735)
+  function detectAndRenderLiveMonoStackDeque(frame, prevFrame, lcNum) {
+    const prims = extractPrimitivesMap(frame);
+
+    // Mode A: Sliding Window Maximum (LC 239)
+    if (lcNum === 239) {
+      const arrObj = findPrimaryNumericList(frame, ['nums', 'arr']);
+      const kObj = pickNamedNumber(prims, ['k']);
+      if (arrObj && kObj && kObj.val >= 1 && arrObj.elements.length >= 2) {
+        const nums = arrObj.elements;
+        const n = nums.length;
+        const k = kObj.val;
+        const iObj = pickNamedNumber(prims, ['i', 'r', 'right', 'idx']);
+        const curI = iObj && Number.isInteger(iObj.val) && iObj.val >= 0 && iObj.val < n ? iObj.val : null;
+        const winR = curI !== null ? curI : Math.min(n - 1, k - 1);
+        const winL = Math.max(0, winR - k + 1);
+        const qObj = findNamedAnyList(frame, ['q', 'dq', 'deque', 'heap', 'pq', 'window']);
+        const ansObj = findNamedList(frame, ['ans', 'res', 'out']);
+
+        // Extract indices held in deque OR max-heap of [-val, idx]
+        const qItems = [];
+        const qActiveIndices = new Set();
+        const qStaleIndices = new Set();
+        if (qObj) {
+          for (const el of qObj.elements) {
+            if (typeof el === 'number' && Number.isInteger(el) && el >= 0 && el < n) {
+              const stale = el < winL;
+              (stale ? qStaleIndices : qActiveIndices).add(el);
+              qItems.push({ idx: el, val: nums[el], stale });
+            } else if (Array.isArray(el) && el.length === 2 && typeof el[1] === 'number' && Number.isInteger(el[1])) {
+              const idx = el[1];
+              const stale = idx < winL;
+              (stale ? qStaleIndices : qActiveIndices).add(idx);
+              qItems.push({ idx, val: idx >= 0 && idx < n ? nums[idx] : -el[0], stale });
+            }
+          }
+        }
+
+        const winSlice = nums.slice(winL, winR + 1);
+        const trueWinMax = Math.max(...winSlice);
+        const minV = Math.min(0, ...nums), maxV = Math.max(1, ...nums);
+        const span = Math.max(1, maxV - minV);
+        const cell = Math.min(44, Math.max(26, Math.floor(420 / n)));
+        const padL = 22, padR = 22, padT = 24, padB = 34, plotH = 88;
+        const W = padL + n * cell + padR;
+        const H = padT + plotH + padB;
+        const zeroY = padT + plotH - ((0 - minV) / span) * plotH;
+
+        let svg = `<line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${W - padR}" y2="${zeroY.toFixed(1)}" stroke="var(--fg-muted)" stroke-width="1"></line>`;
+        const wx = padL + winL * cell;
+        const ww = (winR - winL + 1) * cell;
+        svg += `<rect x="${wx - 1}" y="${padT - 6}" width="${ww + 2}" height="${plotH + 12}" rx="6" fill="rgba(2, 132, 199, 0.09)" stroke="var(--accent)" stroke-width="1.4" stroke-dasharray="4 2"></rect>`;
+
+        for (let idx = 0; idx < n; idx++) {
+          const x = padL + idx * cell;
+          const v = nums[idx];
+          const vY = padT + plotH - ((v - minV) / span) * plotH;
+          const bh = Math.max(4, Math.abs(zeroY - vY));
+          const by = v >= 0 ? vY : zeroY;
+          const inWin = idx >= winL && idx <= winR;
+          const isWinMax = inWin && v === trueWinMax;
+          const inQ = qActiveIndices.has(idx);
+          const fill = isWinMax
+            ? 'rgba(21, 128, 61, 0.34)'
+            : inQ
+            ? 'rgba(217, 119, 6, 0.28)'
+            : inWin
+            ? 'rgba(2, 132, 199, 0.24)'
+            : 'var(--surface-2)';
+          const stroke = isWinMax ? 'var(--success)' : inQ ? 'var(--warn)' : inWin ? 'var(--accent)' : 'var(--border-col)';
+          svg +=
+            `<rect x="${x + 3}" y="${by.toFixed(1)}" width="${cell - 6}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" stroke="${stroke}" stroke-width="${isWinMax || inQ ? 1.6 : 1.1}"></rect>` +
+            `<text x="${(x + cell / 2).toFixed(1)}" y="${(v >= 0 ? by - 4 : by + bh + 10).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isWinMax ? '750' : '500'}" fill="${isWinMax ? 'var(--success)' : 'var(--fg)'}" font-family="var(--font-mono)">${v}</text>` +
+            `<text x="${(x + cell / 2).toFixed(1)}" y="${(padT + plotH + 16).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="${idx === curI ? '700' : '400'}" fill="${idx === curI ? 'var(--accent)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${idx}</text>`;
+          if (idx === curI) {
+            svg += `<text x="${(x + cell / 2).toFixed(1)}" y="${(padT + plotH + 28).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">i</text>`;
+          }
+        }
+
+        const chips = qItems.slice(0, 8).map((it) =>
+          `<span class="pt-live-chip ${it.stale ? '' : it.val === trueWinMax ? 'is-ok' : 'is-warn'}" style="${it.stale ? 'opacity:0.45; text-decoration:line-through;' : ''}">idx ${it.idx} (${it.val})</span>`
+        ).join('');
+
+        return (
+          `<div class="pt-rich-header">` +
+          `<span class="pt-rich-title">Live Sliding Window Max (k=${k})</span>` +
+          `<div class="pt-rich-meta-pills">` +
+          `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--success);">Window [${winL}..${winR}] max=${trueWinMax}</span>` +
+          (ansObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">ans=[${ansObj.elements.join(', ')}]</span>` : '') +
+          `</div>` +
+          `</div>` +
+          `<div class="pt-rich-canvas-scroll">` +
+          `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 520)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live sliding window maximum">${svg}</svg>` +
+          `</div>` +
+          (chips ? `<div class="pt-live-chips"><span class="muted" style="font-size:10.5px;">Queue / Heap:</span>${chips}</div>` : '') +
+          `<div class="pt-live-diag-bar"><span>Shaded box is window [${winL}..${winR}]; crossed-out chips are stale indices &lt; ${winL}.</span></div>`
+        );
+      }
+    }
+
+    // Mode B: Monotonic Stack with resolution arcs (LC 739 Daily Temperatures, LC 496/503 Next Greater)
+    const tempObj = findPrimaryNumericList(frame, ['temperatures', 'temps', 'nums']);
+    const stkObj = findNamedList(frame, ['stack', 'stk', 'st']);
+    if ((lcNum === 739 || lcNum === 496 || lcNum === 503) && tempObj && stkObj && tempObj.elements.length >= 2) {
+      const vals = tempObj.elements;
+      const n = vals.length;
+      const ansObj = findNamedList(frame, ['ans', 'res', 'out', 'result']);
+      const iObj = pickNamedNumber(prims, ['i', 'idx', 'day']);
+      const curI = iObj && Number.isInteger(iObj.val) && iObj.val >= 0 && iObj.val < n ? iObj.val : null;
+      const stackSet = new Set(stkObj.elements);
+
+      const minV = Math.min(...vals);
+      const maxV = Math.max(...vals);
+      const floorV = minV > 20 ? Math.max(0, minV - 10) : Math.min(0, minV);
+      const span = Math.max(1, maxV - floorV);
+      const cell = Math.min(44, Math.max(28, Math.floor(430 / n)));
+      const padL = 22, padR = 22, padT = 34, padB = 46, plotH = 82;
+      const W = padL + n * cell + padR;
+      const H = padT + plotH + padB;
+      const baseY = padT + plotH;
+
+      let svg = '';
+      for (let idx = 0; idx < n; idx++) {
+        const x = padL + idx * cell;
+        const bh = Math.max(8, ((vals[idx] - floorV) / span) * plotH);
+        const by = baseY - bh;
+        const inStk = stackSet.has(idx);
+        const isCur = idx === curI;
+        const resolved = ansObj && ansObj.elements[idx] > 0;
+        const fill = isCur
+          ? 'rgba(2, 132, 199, 0.30)'
+          : inStk
+          ? 'rgba(217, 119, 6, 0.26)'
+          : resolved
+          ? 'rgba(21, 128, 61, 0.18)'
+          : 'var(--surface-2)';
+        const stroke = isCur ? 'var(--accent)' : inStk ? 'var(--warn, #d97706)' : resolved ? 'var(--success)' : 'var(--border-col)';
+        svg +=
+          `<rect x="${x + 3}" y="${by.toFixed(1)}" width="${cell - 6}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" stroke="${stroke}" stroke-width="${isCur || inStk ? 1.8 : 1.1}"></rect>` +
+          `<text x="${(x + cell / 2).toFixed(1)}" y="${(by - 4).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="${isCur ? '700' : '500'}" fill="${isCur ? 'var(--accent)' : 'var(--fg-secondary)'}" font-family="var(--font-mono)">${vals[idx]}</text>` +
+          `<text x="${(x + cell / 2).toFixed(1)}" y="${(baseY + 13).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="${isCur ? '700' : '400'}" fill="${isCur ? 'var(--accent)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${idx}</text>`;
+
+        if (ansObj && ansObj.elements[idx] !== undefined) {
+          const av = ansObj.elements[idx];
+          svg +=
+            `<rect x="${x + 4}" y="${baseY + 18}" width="${cell - 8}" height="16" rx="3" fill="${av > 0 ? 'rgba(21,128,61,0.16)' : 'var(--surface)'}" stroke="${av > 0 ? 'var(--success)' : 'var(--border-col)'}" stroke-width="1"></rect>` +
+            `<text x="${(x + cell / 2).toFixed(1)}" y="${baseY + 29.5}" text-anchor="middle" font-size="9" font-weight="${av > 0 ? '700' : '400'}" fill="${av > 0 ? 'var(--success)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${av}</text>`;
+        }
+
+        // Draw resolution arc on LC 739 from resolved index to warmer day
+        if (lcNum === 739 && ansObj && ansObj.elements[idx] > 0) {
+          const targetIdx = idx + ansObj.elements[idx];
+          if (targetIdx < n) {
+            const sx = x + cell / 2;
+            const ex = padL + targetIdx * cell + cell / 2;
+            const sy = by - 14;
+            const ey = baseY - Math.max(8, ((vals[targetIdx] - floorV) / span) * plotH) - 14;
+            const arcTop = Math.max(8, Math.min(sy, ey) - 10 - Math.min(12, ansObj.elements[idx] * 2));
+            svg += `<path d="M ${sx.toFixed(1)} ${Math.max(14, sy).toFixed(1)} Q ${((sx + ex) / 2).toFixed(1)} ${arcTop.toFixed(1)} ${ex.toFixed(1)} ${Math.max(14, ey).toFixed(1)}" fill="none" stroke="var(--success)" stroke-width="1.3" stroke-dasharray="3 2" opacity="0.82"></path>`;
+          }
+        }
+      }
+      svg += `<line x1="${padL}" y1="${baseY}" x2="${W - padR}" y2="${baseY}" stroke="var(--fg-muted)" stroke-width="1.1"></line>`;
+      if (ansObj) {
+        svg += `<text x="${padL - 4}" y="${baseY + 29.5}" text-anchor="end" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">ans</text>`;
+      }
+
+      const stkStr = stkObj.elements.map((idx) => `${idx}(${vals[idx] !== undefined ? vals[idx] : '?'})`).join(' → ');
+      return (
+        `<div class="pt-rich-header">` +
+        `<span class="pt-rich-title">Live Monotonic Stack Visualiser</span>` +
+        `<div class="pt-rich-meta-pills"><span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--warn);">stack size=${stkObj.elements.length}</span></div>` +
+        `</div>` +
+        `<div class="pt-rich-canvas-scroll">` +
+        `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 540)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live monotonic stack resolution">${svg}</svg>` +
+        `</div>` +
+        `<div class="pt-live-diag-bar">` +
+        `<span>Waiting stack: [${esc(stkStr || 'empty')}]</span>` +
+        `<span class="pt-live-legend"><span><span class="pt-live-dot" style="background:rgba(217,119,6,0.30); border:1px solid var(--warn);"></span>On stack</span><span><span class="pt-live-dot" style="background:rgba(21,128,61,0.22); border:1px solid var(--success);"></span>Resolved</span></span>` +
+        `</div>`
+      );
+    }
+    return '';
+  }
+
+  // 4. Live Binary Search Range & Answer-Space Gauge Visualiser
+  function detectAndRenderLiveBinarySearch(frame, lcNum, history) {
+    const prims = extractPrimitivesMap(frame);
+    const loObj = pickNamedNumber(prims, ['lo', 'low', 'l', 'left']);
+    const hiObj = pickNamedNumber(prims, ['hi', 'high', 'r', 'right']);
+    const midObj = pickNamedNumber(prims, ['mid', 'm', 'speed', 'cap']);
+    if (!loObj || !hiObj) return '';
+
+    const answerSpaceLcs = new Set([875, 410, 1011, 1482, 2064, 2187, 69, 278]);
+    const indexBsLcs = new Set([33, 34, 35, 81, 153, 154, 162, 704, 1095, 540]);
+    const arrObj = findPrimaryNumericList(frame, ['piles', 'nums', 'weights', 'arr', 'bloomday']);
+    const limitObj = pickNamedNumber(prims, ['h', 'k', 'days', 'm', 'target']);
+    const measObj = pickNamedNumber(prims, ['hours', 'pieces', 'parts', 'cnt', 'count', 'used', 'days_used', 'total']);
+
+    const isAnswerSpace =
+      answerSpaceLcs.has(lcNum) ||
+      (arrObj && hiObj.val > arrObj.elements.length && (measObj !== null || limitObj !== null));
+
+    if (isAnswerSpace) {
+      // Find global initial [initLo, initHi] across history
+      let initLo = loObj.val, initHi = hiObj.val;
+      for (const fr of (history.frames || []).slice(0, history.idx + 1)) {
+        const fp = extractPrimitivesMap(fr);
+        const fl = pickNamedNumber(fp, ['lo', 'low', 'l', 'left']);
+        const fh = pickNamedNumber(fp, ['hi', 'high', 'r', 'right']);
+        if (fl && Number.isFinite(fl.val)) initLo = Math.min(initLo, fl.val);
+        if (fh && Number.isFinite(fh.val)) initHi = Math.max(initHi, fh.val);
+      }
+      if (midObj) {
+        initLo = Math.min(initLo, midObj.val);
+        initHi = Math.max(initHi, midObj.val);
+      }
+      const span = Math.max(1, initHi - initLo);
+      const W = 440, H = 104, padL = 28, padR = 28, trackY = 46;
+      const trackW = W - padL - padR;
+      const xOf = (v) => padL + ((Math.max(initLo, Math.min(initHi, v)) - initLo) / span) * trackW;
+
+      const xLo = xOf(loObj.val);
+      const xHi = xOf(hiObj.val);
+      let svg =
+        `<rect x="${padL}" y="${trackY - 6}" width="${trackW}" height="12" rx="6" fill="var(--surface-2)" stroke="var(--border-col)" stroke-width="1"></rect>` +
+        `<rect x="${Math.min(xLo, xHi).toFixed(1)}" y="${trackY - 6}" width="${Math.max(4, Math.abs(xHi - xLo)).toFixed(1)}" height="12" rx="6" fill="rgba(2, 132, 199, 0.30)" stroke="var(--accent)" stroke-width="1.5"></rect>` +
+        `<text x="${padL}" y="${trackY + 22}" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${initLo}</text>` +
+        `<text x="${W - padR}" y="${trackY + 22}" text-anchor="end" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${initHi}</text>` +
+        `<line x1="${xLo.toFixed(1)}" y1="${trackY - 12}" x2="${xLo.toFixed(1)}" y2="${trackY + 12}" stroke="var(--accent)" stroke-width="2"></line>` +
+        `<text x="${xLo.toFixed(1)}" y="${trackY + 34}" text-anchor="middle" font-size="9" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${esc(loObj.name)}=${loObj.val}</text>` +
+        `<line x1="${xHi.toFixed(1)}" y1="${trackY - 12}" x2="${xHi.toFixed(1)}" y2="${trackY + 12}" stroke="var(--accent)" stroke-width="2"></line>` +
+        `<text x="${xHi.toFixed(1)}" y="${trackY + 34}" text-anchor="middle" font-size="9" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${esc(hiObj.name)}=${hiObj.val}</text>`;
+
+      let diagCls = '';
+      let diagMsg = `Active answer range: [${loObj.val}..${hiObj.val}]${midObj ? ` (testing mid=${midObj.val})` : ''}.`;
+      if (midObj) {
+        const xm = xOf(midObj.val);
+        let needleCol = 'var(--warn, #d97706)';
+        if (measObj && limitObj) {
+          const feasible = measObj.val <= limitObj.val;
+          needleCol = feasible ? 'var(--success)' : 'var(--danger, #dc2626)';
+          diagCls = feasible ? 'is-ok' : 'is-warn';
+          diagMsg = feasible
+            ? `mid=${midObj.val} is feasible (${measObj.name}=${measObj.val} <= ${limitObj.name}=${limitObj.val}) -> try smaller values on the left.`
+            : `mid=${midObj.val} fails (${measObj.name}=${measObj.val} > ${limitObj.name}=${limitObj.val}) -> discard left half and raise ${loObj.name}.`;
+        }
+        svg +=
+          `<line x1="${xm.toFixed(1)}" y1="${trackY - 18}" x2="${xm.toFixed(1)}" y2="${trackY + 10}" stroke="${needleCol}" stroke-width="2.2"></line>` +
+          `<circle cx="${xm.toFixed(1)}" cy="${trackY}" r="4.5" fill="${needleCol}" stroke="var(--surface)" stroke-width="1.3"></circle>` +
+          `<text x="${xm.toFixed(1)}" y="${trackY - 22}" text-anchor="middle" font-size="9.5" font-weight="750" fill="${needleCol}" font-family="var(--font-mono)">${esc(midObj.name)}=${midObj.val}</text>`;
+      }
+
+      return (
+        `<div class="pt-rich-header">` +
+        `<span class="pt-rich-title">Live Answer-Space Binary Search</span>` +
+        `<div class="pt-rich-meta-pills">` +
+        `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">Range [${loObj.val}..${hiObj.val}]</span>` +
+        (limitObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">Limit ${esc(limitObj.name)}=${limitObj.val}</span>` : '') +
+        `</div>` +
+        `</div>` +
+        `<div class="pt-rich-canvas-scroll">` +
+        `<svg class="pt-live-area-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live binary search answer range">${svg}</svg>` +
+        `</div>` +
+        `<div class="pt-live-diag-bar ${diagCls}"><span>${esc(diagMsg)}</span></div>`
+      );
+    }
+
+    // Mode B: Index Binary Search (requires mid + array + indexBsLcs or target)
+    if (arrObj && midObj && (indexBsLcs.has(lcNum) || prims.target !== undefined)) {
+      const nums = arrObj.elements;
+      const n = nums.length;
+      if (n >= 2 && n <= 20 && Number.isInteger(loObj.val) && Number.isInteger(hiObj.val) && loObj.val >= 0 && hiObj.val <= n) {
+        const lo = loObj.val;
+        const hi = Math.min(n - 1, hiObj.val);
+        const mid = Number.isInteger(midObj.val) && midObj.val >= 0 && midObj.val < n ? midObj.val : null;
+        const tgt = typeof prims.target === 'number' ? prims.target : null;
+
+        const cell = Math.min(44, Math.max(26, Math.floor(440 / n)));
+        const padL = 20, padR = 20, padT = 22, padB = 34, tileH = 34;
+        const W = padL + n * cell + padR;
+        const H = padT + tileH + padB;
+
+        let svg = '';
+        for (let idx = 0; idx < n; idx++) {
+          const x = padL + idx * cell;
+          const inRange = idx >= lo && idx <= hi;
+          const isMid = idx === mid;
+          const isMatch = isMid && tgt !== null && nums[idx] === tgt;
+          const fill = isMatch
+            ? 'rgba(21, 128, 61, 0.28)'
+            : isMid
+            ? 'rgba(217, 119, 6, 0.26)'
+            : inRange
+            ? 'rgba(2, 132, 199, 0.14)'
+            : 'var(--surface-2)';
+          const stroke = isMatch ? 'var(--success)' : isMid ? 'var(--warn, #d97706)' : inRange ? 'var(--accent)' : 'var(--border-col)';
+          svg +=
+            `<g opacity="${inRange || isMid ? '1' : '0.32'}">` +
+            `<rect x="${x + 2}" y="${padT}" width="${cell - 4}" height="${tileH}" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="${isMid ? 2 : 1.2}"></rect>` +
+            `<text x="${(x + cell / 2).toFixed(1)}" y="${padT + 21}" text-anchor="middle" font-size="11" font-weight="${isMid ? '750' : '600'}" fill="${isMatch ? 'var(--success)' : isMid ? 'var(--warn)' : 'var(--fg)'}" font-family="var(--font-mono)">${nums[idx]}</text>` +
+            `<text x="${(x + cell / 2).toFixed(1)}" y="${padT + tileH + 13}" text-anchor="middle" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${idx}</text>` +
+            `</g>`;
+          const tags = [];
+          if (idx === lo) tags.push(loObj.name);
+          if (idx === mid) tags.push(midObj.name);
+          if (idx === hi) tags.push(hiObj.name);
+          if (tags.length) {
+            svg += `<text x="${(x + cell / 2).toFixed(1)}" y="${padT + tileH + 26}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${idx === mid ? 'var(--warn)' : 'var(--accent)'}" font-family="var(--font-mono)">${esc(tags.join(','))}</text>`;
+          }
+        }
+
+        const isFound = mid !== null && tgt !== null && nums[mid] === tgt;
+        const diagCls = isFound ? 'is-ok' : '';
+        const diagMsg = mid !== null && tgt !== null
+          ? (isFound ? `Found target ${tgt} at mid=${mid}!` : `Comparing nums[${mid}] = ${nums[mid]} against target ${tgt} (active range [${lo}..${hi}], dimmed cells eliminated).`)
+          : `Active search window [${lo}..${hi}]${mid !== null ? `, mid=${mid} (val ${nums[mid]})` : ''}.`;
+
+        return (
+          `<div class="pt-rich-header">` +
+          `<span class="pt-rich-title">Live Binary Search Visualiser</span>` +
+          `<div class="pt-rich-meta-pills">` +
+          (tgt !== null ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--accent);">target=${tgt}</span>` : '') +
+          `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">[${lo}..${hi}]</span>` +
+          `</div>` +
+          `</div>` +
+          `<div class="pt-rich-canvas-scroll">` +
+          `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 540)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live binary search state">${svg}</svg>` +
+          `</div>` +
+          `<div class="pt-live-diag-bar ${diagCls}"><span>${esc(diagMsg)}</span></div>`
+        );
+      }
+    }
+    return '';
+  }
+
+  // 5. Live String Sliding Window, Frequency & KMP Visualiser
+  function detectAndRenderLiveStringVisual(frame, prevFrame, lcNum, history) {
+    const sObj = findNamedString(frame, ['s', 'haystack', 'word', 'text', 'str', 's1', 'word1', 'expression']);
+    if (!sObj || sObj.val.length < 2 || sObj.val.length > 36) return '';
+    const s = sObj.val;
+    const n = s.length;
+    const prims = extractPrimitivesMap(frame);
+
+    const lObj = pickNamedNumber(prims, ['l', 'left', 'start', 'lo']);
+    const rObj = pickNamedNumber(prims, ['r', 'right', 'end', 'hi']);
+    const iObj = pickNamedNumber(prims, ['i', 'idx', 'pos']);
+    const jObj = pickNamedNumber(prims, ['j']);
+    const lVal = lObj && Number.isInteger(lObj.val) && lObj.val >= 0 && lObj.val < n ? lObj.val : null;
+    const rVal = rObj && Number.isInteger(rObj.val) && rObj.val >= 0 && rObj.val < n ? rObj.val : null;
+    const iVal = iObj && Number.isInteger(iObj.val) && iObj.val >= 0 && iObj.val < n ? iObj.val : null;
+    const jVal = jObj && Number.isInteger(jObj.val) && jObj.val >= 0 && jObj.val < n ? jObj.val : null;
+
+    const tObj = findNamedString(frame, ['t', 'needle', 'p', 's2', 'word2']);
+    const needDict = findNamedDict(frame, ['need', 'target_cnt', 'count_t', 'cnt_t']);
+    const winDict = findNamedDict(frame, ['window', 'win', 'have', 'cnt', 'count', 'freq']);
+    const lastIdxDict = findNamedDict(frame, ['last_idx', 'last', 'seen', 'pos', 'mp', 'char_index']);
+    const stkObj = findNamedAnyList(frame, ['stk', 'stack', 'st']);
+    const lpsObj = findNamedList(frame, ['lps', 'pi', 'next', 'nxt', 'prefix']);
+
+    const hasSignal =
+      lVal !== null || rVal !== null || iVal !== null ||
+      (needDict && winDict) ||
+      (stkObj && stkObj.elements.every((x) => typeof x === 'string')) ||
+      (tObj && lpsObj);
+    if (!hasSignal) return '';
+
+    // Check best window (e.g. D13 k & mi)
+    let bestL = null, bestR = null;
+    if (Number.isInteger(prims.k) && Number.isInteger(prims.mi) && prims.mi > 0 && prims.mi <= n && prims.k >= 0 && prims.k + prims.mi <= n) {
+      bestL = prims.k;
+      bestR = prims.k + prims.mi - 1;
+    }
+
+    // Check duplicate char inside [l..r] on Longest Substring (LC 3)
+    let dupCol = -1;
+    if (lcNum === 3 && lVal !== null && rVal !== null && lVal < rVal) {
+      for (let k = lVal; k < rVal; k++) {
+        if (s[k] === s[rVal]) {
+          dupCol = k;
+          break;
+        }
+      }
+    }
+
+    const cell = Math.min(34, Math.max(22, Math.floor(460 / n)));
+    const padL = 18, padR = 18, padT = bestL !== null ? 24 : 16, padB = 34, tileH = 30;
+    const W = padL + n * cell + padR;
+    const H = padT + tileH + padB;
+
+    let svg = '';
+    if (bestL !== null && bestR !== null) {
+      const bx = padL + bestL * cell + 1;
+      const bw = (bestR - bestL + 1) * cell - 2;
+      svg +=
+        `<rect x="${bx}" y="${padT - 5}" width="${bw}" height="${tileH + 10}" rx="6" fill="none" stroke="var(--success)" stroke-width="1.3" stroke-dasharray="4 2"></rect>` +
+        `<text x="${(bx + bw / 2).toFixed(1)}" y="${padT - 9}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--success)" font-family="var(--font-mono)">best "${esc(s.slice(bestL, bestR + 1))}"</text>`;
+    }
+    if (lVal !== null && rVal !== null && lVal <= rVal) {
+      const wx = padL + lVal * cell;
+      const ww = (rVal - lVal + 1) * cell;
+      svg += `<rect x="${wx}" y="${padT - 3}" width="${ww}" height="${tileH + 6}" rx="6" fill="rgba(2, 132, 199, 0.13)" stroke="var(--accent)" stroke-width="1.3"></rect>`;
+    }
+
+    for (let idx = 0; idx < n; idx++) {
+      const x = padL + idx * cell;
+      const inWin = lVal !== null && rVal !== null && idx >= lVal && idx <= rVal;
+      const isActive = idx === iVal || idx === rVal || idx === lVal;
+      const isDup = idx === dupCol || (dupCol >= 0 && idx === rVal);
+      const fill = isDup
+        ? 'rgba(220, 38, 38, 0.22)'
+        : inWin
+        ? 'rgba(2, 132, 199, 0.16)'
+        : isActive
+        ? 'rgba(2, 132, 199, 0.20)'
+        : 'var(--surface)';
+      const stroke = isDup ? 'var(--danger, #dc2626)' : isActive ? 'var(--accent)' : 'var(--border-col)';
+      svg +=
+        `<rect x="${x + 2}" y="${padT}" width="${cell - 4}" height="${tileH}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="${isActive || isDup ? 1.6 : 1}"></rect>` +
+        `<text x="${(x + cell / 2).toFixed(1)}" y="${padT + 19.5}" text-anchor="middle" font-size="12" font-weight="${isActive || inWin ? '700' : '500'}" fill="${isDup ? 'var(--danger)' : isActive ? 'var(--accent)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(s[idx])}</text>` +
+        `<text x="${(x + cell / 2).toFixed(1)}" y="${padT + tileH + 12}" text-anchor="middle" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${idx}</text>`;
+
+      const tags = [];
+      if (lVal === idx) tags.push(lObj.name);
+      if (rVal === idx) tags.push(rObj.name);
+      if (iVal === idx && iVal !== lVal && iVal !== rVal) tags.push(iObj.name);
+      if (jVal === idx && jVal !== lVal && jVal !== rVal && jVal !== iVal && !tObj) tags.push(jObj.name);
+      if (tags.length) {
+        svg += `<text x="${(x + cell / 2).toFixed(1)}" y="${padT + tileH + 25}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${esc(tags.join(','))}</text>`;
+      }
+    }
+
+    // Companion trays: need vs window chips, bracket stack, or KMP needle + lps
+    let trayHtml = '';
+    if (needDict && winDict) {
+      const wMap = new Map((winDict.entries || []).map(([k, v]) => [String(k), Number(v) || 0]));
+      const chips = (needDict.entries || []).slice(0, 12).map(([ch, req]) => {
+        const have = wMap.get(String(ch)) || 0;
+        const ok = have >= Number(req);
+        return `<span class="pt-live-chip ${ok ? 'is-ok' : 'is-warn'}">'${esc(ch)}': ${have}/${esc(req)}</span>`;
+      }).join('');
+      if (chips) trayHtml = `<div class="pt-live-chips"><span class="muted" style="font-size:10.5px;">Window vs Need:</span>${chips}</div>`;
+    } else if (tObj && lpsObj) {
+      const nChars = tObj.val.split('').map((ch, k) =>
+        `<span class="pt-live-chip ${jVal === k ? 'is-accent' : ''}">${esc(ch)} <span class="muted">lps=${lpsObj.elements[k] ?? 0}</span></span>`
+      ).join('');
+      trayHtml = `<div class="pt-live-chips"><span class="muted" style="font-size:10.5px;">${esc(tObj.name)}:</span>${nChars}</div>`;
+    } else if (stkObj && stkObj.elements.every((x) => typeof x === 'string')) {
+      const bChips = stkObj.elements.slice(0, 14).map((ch) => `<span class="pt-live-chip is-warn">${esc(ch)}</span>`).join('');
+      trayHtml = `<div class="pt-live-chips"><span class="muted" style="font-size:10.5px;">Stack:</span>${bChips || '<span class="muted" style="font-size:10.5px;">empty</span>'}</div>`;
+    } else if (lastIdxDict && lastIdxDict.entries.length) {
+      const seenChips = lastIdxDict.entries.slice(0, 10).map(([ch, idx]) => `<span class="pt-live-chip">'${esc(ch)}'→${esc(idx)}</span>`).join('');
+      trayHtml = `<div class="pt-live-chips"><span class="muted" style="font-size:10.5px;">${esc(lastIdxDict.name)}:</span>${seenChips}</div>`;
+    }
+
+    const bestObj = pickNamedNumber(prims, ['best', 'ans', 'res', 'max_len', 'mi']);
+    let diagCls = '';
+    let diagMsg = `Scanning ${sObj.name} ("${s}").`;
+    if (dupCol >= 0) {
+      diagCls = 'is-danger';
+      diagMsg = `Duplicate '${s[rVal]}' inside [${lVal}..${rVal}] (seen at index ${dupCol}): shrink ${lObj.name} past ${dupCol}.`;
+    } else if (lVal !== null && rVal !== null && lVal <= rVal) {
+      diagMsg = `Active window [${lVal}..${rVal}] = "${s.slice(lVal, rVal + 1)}" (len ${rVal - lVal + 1}).`;
+    } else if (stkObj) {
+      diagMsg = `Bracket stack depth: ${stkObj.elements.length}${prims.c ? ` (processing '${prims.c}')` : ''}.`;
+    }
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live String &amp; Window Visualiser: <code>${esc(sObj.name)}</code></span>` +
+      `<div class="pt-rich-meta-pills">` +
+      (tObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">${esc(tObj.name)}="${esc(tObj.val)}"</span>` : '') +
+      (bestObj && !isInfLike(bestObj.val) ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--success);">${esc(bestObj.name)}=${bestObj.val}</span>` : '') +
+      `</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 540)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live string window state">${svg}</svg>` +
+      `</div>` +
+      trayHtml +
+      `<div class="pt-live-diag-bar ${diagCls}"><span>${esc(diagMsg)}</span></div>`
+    );
+  }
+
+  // 6. Live 1D DP Table & Prefix/Suffix Strip Visualiser
+  function detectAndRenderLive1DDP(frame, prevFrame, lcNum) {
+    const prims = extractPrimitivesMap(frame);
+    const dpObj = findNamedAnyList(frame, ['dp', 'f', 'out', 'prefix', 'suffix', 'tails', 'memo', 'left', 'right']);
+    const is1DDPList =
+      dpObj &&
+      dpObj.elements.length >= 2 &&
+      dpObj.elements.length <= 20 &&
+      dpObj.elements.every((v) => typeof v === 'number' || isInfLike(v));
+
+    const inputObj = findPrimaryNumericList(frame, ['nums', 'coins', 'cost', 'prices', 'gas', 'ratings']);
+    const rollingDpLcs = new Set([198, 213, 70, 55, 45, 53, 152, 91, 746, 134, 135, 322, 300, 238, 560]);
+
+    if (!is1DDPList && !(rollingDpLcs.has(lcNum) && inputObj)) return '';
+
+    const iObj = pickNamedNumber(prims, ['i', 'idx', 'pos', 'amt']);
+    const jObj = pickNamedNumber(prims, ['j', 'prev', 'c']);
+    const n = is1DDPList ? dpObj.elements.length : inputObj.elements.length;
+    const curI = iObj && Number.isInteger(iObj.val) && iObj.val >= 0 && iObj.val < n ? iObj.val : null;
+    const curJ = jObj && Number.isInteger(jObj.val) && jObj.val >= 0 && jObj.val < n ? jObj.val : null;
+
+    // Detect mutated index in dpObj since prevFrame
+    let prevDpEls = null;
+    if (is1DDPList && prevFrame) {
+      const pObj = findNamedAnyList(prevFrame, [dpObj.name]);
+      if (pObj) prevDpEls = pObj.elements;
+    }
+
+    const showInput = inputObj && inputObj.elements.length === n && (!is1DDPList || inputObj.id !== dpObj.id);
+    const cell = Math.min(46, Math.max(30, Math.floor(460 / n)));
+    const padL = 48, padR = 16, padT = (curI !== null && curJ !== null && curJ >= 0 && curJ < curI && curI < n) ? 28 : 16;
+    const rowH = 28;
+    const W = padL + n * cell + padR;
+    const rowsCount = (showInput ? 1 : 0) + (is1DDPList ? 1 : 0);
+    const H = padT + rowsCount * (rowH + 6) + 26;
+
+    let svg = '';
+    const idxY = padT + rowsCount * (rowH + 6) + 8;
+
+    // Curved transition arrow j -> i (e.g. LIS Day 79)
+    if (curI !== null && curJ !== null && curJ >= 0 && curJ < curI && curI < n) {
+      const x1 = padL + curJ * cell + cell / 2;
+      const x2 = padL + curI * cell + cell / 2;
+      svg +=
+        `<defs><marker id="pt-dp-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 1 L 9 5 L 0 9 z" fill="var(--accent)"></path></marker></defs>` +
+        `<path d="M ${x1.toFixed(1)} ${padT - 2} Q ${((x1 + x2) / 2).toFixed(1)} 4 ${x2.toFixed(1)} ${padT - 2}" fill="none" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#pt-dp-arr)"></path>`;
+    }
+
+    let curY = padT;
+    if (showInput) {
+      svg += `<text x="${padL - 8}" y="${curY + 18}" text-anchor="end" font-size="9.5" font-weight="600" fill="var(--fg-muted)" font-family="var(--font-mono)">${esc(inputObj.name || 'nums')}</text>`;
+      for (let k = 0; k < n; k++) {
+        const x = padL + k * cell;
+        const isI = k === curI, isJ = k === curJ;
+        svg +=
+          `<rect x="${x + 2}" y="${curY}" width="${cell - 4}" height="${rowH}" rx="4" fill="${isI ? 'rgba(2,132,199,0.14)' : isJ ? 'rgba(217,119,6,0.14)' : 'var(--surface-2)'}" stroke="${isI ? 'var(--accent)' : isJ ? 'var(--warn)' : 'var(--border-col)'}" stroke-width="${isI || isJ ? 1.5 : 1}"></rect>` +
+          `<text x="${(x + cell / 2).toFixed(1)}" y="${curY + 18}" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--fg)" font-family="var(--font-mono)">${esc(fmtCellVal(inputObj.elements[k]))}</text>`;
+      }
+      curY += rowH + 6;
+    }
+
+    let mutatedIdx = -1;
+    if (is1DDPList) {
+      svg += `<text x="${padL - 8}" y="${curY + 18}" text-anchor="end" font-size="9.5" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${esc(dpObj.name)}</text>`;
+      for (let k = 0; k < n; k++) {
+        const x = padL + k * cell;
+        const val = dpObj.elements[k];
+        const mutated = prevDpEls && prevDpEls[k] !== undefined && JSON.stringify(prevDpEls[k]) !== JSON.stringify(val);
+        if (mutated) mutatedIdx = k;
+        const isI = k === curI, isJ = k === curJ;
+        const inf = isInfLike(val);
+        const fill = mutated
+          ? 'rgba(21, 128, 61, 0.24)'
+          : isI
+          ? 'rgba(2, 132, 199, 0.18)'
+          : isJ
+          ? 'rgba(217, 119, 6, 0.16)'
+          : 'var(--surface)';
+        const stroke = mutated ? 'var(--success)' : isI ? 'var(--accent)' : isJ ? 'var(--warn)' : 'var(--border-col)';
+        svg +=
+          `<rect x="${x + 2}" y="${curY}" width="${cell - 4}" height="${rowH}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="${mutated || isI ? 1.7 : 1}"></rect>` +
+          `<text x="${(x + cell / 2).toFixed(1)}" y="${curY + 18}" text-anchor="middle" font-size="10.5" font-weight="${mutated || isI ? '750' : '550'}" fill="${mutated ? 'var(--success)' : inf ? 'var(--fg-muted)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(fmtCellVal(val))}</text>`;
+      }
+    }
+
+    for (let k = 0; k < n; k++) {
+      const x = padL + k * cell;
+      const tags = [];
+      if (k === curI) tags.push(iObj.name);
+      if (k === curJ && k !== curI) tags.push(jObj.name);
+      svg += `<text x="${(x + cell / 2).toFixed(1)}" y="${idxY}" text-anchor="middle" font-size="8.5" font-weight="${tags.length ? '700' : '400'}" fill="${tags.length ? 'var(--accent)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${tags.length ? `${k} (${esc(tags.join(','))})` : k}</text>`;
+    }
+
+    const statePills = Object.entries(prims)
+      .filter(([nm, v]) => typeof v === 'number' && !isInfLike(v) && ['left', 'right', 'prev', 'curr', 'rob1', 'rob2', 'f', 'g', 'best', 'ans', 'max_sum', 'cur_sum', 'farthest', 'prefix'].includes(nm.toLowerCase()))
+      .slice(0, 4)
+      .map(([nm, v]) => `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">${esc(nm)}=${v}</span>`)
+      .join('');
+
+    const diagCls = mutatedIdx >= 0 ? 'is-ok' : '';
+    const diagMsg = mutatedIdx >= 0
+      ? `Updated ${dpObj.name}[${mutatedIdx}] = ${fmtCellVal(dpObj.elements[mutatedIdx])} on this step.`
+      : is1DDPList
+      ? `1D state array ${dpObj.name}[0..${n - 1}]${curI !== null ? `, active ${iObj.name}=${curI}` : ''}${curJ !== null ? `, ${jObj.name}=${curJ}` : ''}.`
+      : `Rolling 1D state over ${inputObj.name}[0..${n - 1}]${curI !== null ? `, active ${iObj.name}=${curI}` : ''}.`;
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live 1D DP / Prefix Strip</span>` +
+      `<div class="pt-rich-meta-pills">${statePills}</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 540)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live 1D DP state">${svg}</svg>` +
+      `</div>` +
+      `<div class="pt-live-diag-bar ${diagCls}">` +
+      `<span>${esc(diagMsg)}</span>` +
+      `<span class="pt-live-legend"><span><span class="pt-live-dot" style="background:rgba(21,128,61,0.28); border:1px solid var(--success);"></span>Updated</span><span><span class="pt-live-dot" style="background:rgba(2,132,199,0.24); border:1px solid var(--accent);"></span>Active</span></span>` +
+      `</div>`
+    );
+  }
+
+  // 7. Live Binary Heap Tree & Two-Heap Balance Visualiser
+  function detectAndRenderLiveHeap(frame, lcNum) {
+    const prims = extractPrimitivesMap(frame);
+    const smallObj = findNamedAnyList(frame, ['small', 'max_heap', 'maxheap', 'lo', 'left_heap']);
+    const largeObj = findNamedAnyList(frame, ['large', 'min_heap', 'minheap', 'hi', 'right_heap']);
+    const singleObj = findNamedAnyList(frame, ['heap', 'hq', 'pq', 'min_heap', 'max_heap', 'minheap', 'maxheap', 'h']);
+    const heapLcs = new Set([295, 502, 857, 215, 703, 347, 373, 621, 767, 1046]);
+
+    const fmtHeapNode = (el, negated) => {
+      if (typeof el === 'number') {
+        const v = negated ? -el : el;
+        return fmtCellVal(v);
+      }
+      if (Array.isArray(el) && el.length >= 2) {
+        const p = typeof el[0] === 'number' && negated ? -el[0] : el[0];
+        return `${fmtCellVal(p)}:${fmtCellVal(el[1])}`;
+      }
+      return fmtCellVal(el);
+    };
+
+    const drawHeapTreeSvg = (els, offsetX, boxW, title, negated, accentCol) => {
+      const items = els.slice(0, 15);
+      const count = items.length;
+      let s = `<text x="${(offsetX + boxW / 2).toFixed(1)}" y="15" text-anchor="middle" font-size="10" font-weight="700" fill="${accentCol}" font-family="var(--font-sans)">${esc(title)} (${els.length})</text>`;
+      if (!count) {
+        s += `<text x="${(offsetX + boxW / 2).toFixed(1)}" y="74" text-anchor="middle" font-size="10" fill="var(--fg-muted)" font-family="var(--font-mono)">empty</text>`;
+        return s;
+      }
+      const pos = [];
+      for (let i = 0; i < count; i++) {
+        const lvl = Math.floor(Math.log2(i + 1));
+        const idxInLvl = i - ((1 << lvl) - 1);
+        const slots = 1 << lvl;
+        const cx = offsetX + ((idxInLvl + 0.5) / slots) * boxW;
+        const cy = 38 + lvl * 36;
+        pos.push({ x: cx, y: cy });
+      }
+      for (let i = 1; i < count; i++) {
+        const p = Math.floor((i - 1) / 2);
+        s += `<line x1="${pos[p].x.toFixed(1)}" y1="${pos[p].y.toFixed(1)}" x2="${pos[i].x.toFixed(1)}" y2="${pos[i].y.toFixed(1)}" stroke="var(--border-col)" stroke-width="1.3"></line>`;
+      }
+      for (let i = 0; i < count; i++) {
+        const isRoot = i === 0;
+        const lbl = fmtHeapNode(items[i], negated);
+        const r = lbl.length > 4 ? 15 : 13;
+        s +=
+          `<circle cx="${pos[i].x.toFixed(1)}" cy="${pos[i].y.toFixed(1)}" r="${r}" fill="${isRoot ? `color-mix(in srgb, ${accentCol} 20%, var(--surface))` : 'var(--surface)'}" stroke="${isRoot ? accentCol : 'var(--border-col)'}" stroke-width="${isRoot ? 2 : 1.2}"></circle>` +
+          `<text x="${pos[i].x.toFixed(1)}" y="${(pos[i].y + 3.8).toFixed(1)}" text-anchor="middle" font-size="${lbl.length > 4 ? 8.5 : 10}" font-weight="${isRoot ? '750' : '600'}" fill="${isRoot ? accentCol : 'var(--fg)'}" font-family="var(--font-mono)">${esc(lbl)}</text>`;
+      }
+      return s;
+    };
+
+    // Two-heap balanced view (e.g. LC 295 Find Median from Data Stream)
+    if (smallObj && largeObj && (lcNum === 295 || ['small', 'max_heap', 'maxheap'].includes(smallObj.name.toLowerCase()))) {
+      const sEls = smallObj.elements || [];
+      const lEls = largeObj.elements || [];
+      const sNeg = sEls.length > 0 && sEls.every((v) => typeof v === 'number' && v <= 0);
+      const maxDepth = Math.max(
+        sEls.length ? Math.floor(Math.log2(Math.min(15, sEls.length))) + 1 : 1,
+        lEls.length ? Math.floor(Math.log2(Math.min(15, lEls.length))) + 1 : 1
+      );
+      const W = 440, H = Math.max(108, 36 + maxDepth * 36 + 12);
+      const halfW = 200;
+      let svg =
+        drawHeapTreeSvg(sEls, 12, halfW, `Max-Heap (${smallObj.name})`, sNeg, 'var(--accent)') +
+        `<line x1="220" y1="16" x2="220" y2="${H - 10}" stroke="var(--border-col)" stroke-width="1" stroke-dasharray="3 3"></line>` +
+        drawHeapTreeSvg(lEls, 228, halfW, `Min-Heap (${largeObj.name})`, false, 'var(--success)');
+
+      const diff = Math.abs(sEls.length - lEls.length);
+      let medianTxt = '';
+      let orderBroken = false;
+      let sTopVal = null, lTopVal = null;
+      if (sEls.length && typeof sEls[0] === 'number') {
+        sTopVal = sNeg ? -sEls[0] : sEls[0];
+        if (lEls.length && typeof lEls[0] === 'number') {
+          lTopVal = lEls[0];
+          if (sTopVal > lTopVal) orderBroken = true;
+        }
+        if (sEls.length > lEls.length) medianTxt = `median=${sTopVal}`;
+        else if (lEls.length > sEls.length && lTopVal !== null) medianTxt = `median=${lTopVal}`;
+        else if (lTopVal !== null) medianTxt = `median=${Number(((sTopVal + lTopVal) / 2).toFixed(2))}`;
+      }
+      const diagCls = orderBroken || diff > 1 ? 'is-warn' : 'is-ok';
+      const diagMsg = orderBroken
+        ? `Order step in progress: max(${smallObj.name})=${sTopVal} > min(${largeObj.name})=${lTopVal} (move root to ${largeObj.name} next).`
+        : diff > 1
+        ? `Unbalanced heaps (|${smallObj.name}|=${sEls.length}, |${largeObj.name}|=${lEls.length}): rebalance by moving root to the smaller side.`
+        : `Balanced two-heap split (${sEls.length} vs ${lEls.length})${medianTxt ? `, current ${medianTxt}` : ''}${sNeg ? ' (negated max-heap values shown positive)' : ''}.`;
+
+      return (
+        `<div class="pt-rich-header">` +
+        `<span class="pt-rich-title">Live Two-Heap Balance Visualiser</span>` +
+        `<div class="pt-rich-meta-pills">` +
+        (medianTxt ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--success);">${esc(medianTxt)}</span>` : '') +
+        (prims.x !== undefined ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">x=${esc(fmtCellVal(prims.x))}</span>` : '') +
+        `</div>` +
+        `</div>` +
+        `<div class="pt-rich-canvas-scroll">` +
+        `<svg class="pt-live-area-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live two-heap balance">${svg}</svg>` +
+        `</div>` +
+        `<div class="pt-live-diag-bar ${diagCls}"><span>${esc(diagMsg)}</span></div>`
+      );
+    }
+
+    // Single heap tree view
+    if (singleObj && singleObj.elements.length >= 1 && singleObj.elements.length <= 20 && (heapLcs.has(lcNum) || ['heap', 'hq', 'pq', 'min_heap', 'max_heap'].includes(singleObj.name.toLowerCase()))) {
+      const els = singleObj.elements;
+      if (!els.every((e) => typeof e === 'number' || (Array.isArray(e) && e.length === 2))) return '';
+      const isMax = /max/i.test(singleObj.name) || (els.every((v) => typeof v === 'number' && v <= 0) && els.some((v) => v < 0));
+      const depth = Math.floor(Math.log2(Math.min(15, els.length))) + 1;
+      const W = 380, H = Math.max(106, 36 + depth * 36 + 12);
+      const svg = drawHeapTreeSvg(els, 16, W - 32, `${isMax ? 'Max-Heap' : 'Min-Heap'}: ${singleObj.name}`, isMax && els.every((v) => typeof v === 'number' && v <= 0), 'var(--accent)');
+      return (
+        `<div class="pt-rich-header">` +
+        `<span class="pt-rich-title">Live Binary Heap Tree: <code>${esc(singleObj.name)}</code></span>` +
+        `<div class="pt-rich-meta-pills"><span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--accent);">top=${esc(fmtHeapNode(els[0], false))}</span></div>` +
+        `</div>` +
+        `<div class="pt-rich-canvas-scroll">` +
+        `<svg class="pt-live-area-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live binary heap tree">${svg}</svg>` +
+        `</div>` +
+        `<div class="pt-live-diag-bar"><span>Root node sits at index 0; parent i connects to children 2i+1 and 2i+2.</span></div>`
+      );
+    }
+    return '';
+  }
+
+  // 8a. Live N-Queens & Sudoku Board Visualiser (LC 51, 52, 36, 37)
+  function detectAndRenderLiveBoardPuzzle(frame, lcNum) {
+    const prims = extractPrimitivesMap(frame);
+
+    // N-Queens (LC 51, 52)
+    if (lcNum === 51 || lcNum === 52) {
+      const gObj = findNamedAnyList(frame, ['g', 'board', 'grid']);
+      const nObj = pickNamedNumber(prims, ['n']);
+      const N = gObj && Array.isArray(gObj.elements) && gObj.elements.length >= 4 && gObj.elements.length <= 9
+        ? gObj.elements.length
+        : (nObj && nObj.val >= 4 && nObj.val <= 9 ? nObj.val : 0);
+      if (N) {
+        const queens = [];
+        if (gObj && gObj.elements.every((r) => Array.isArray(r) && r.length === N)) {
+          for (let r = 0; r < N; r++) {
+            for (let c = 0; c < N; c++) {
+              if (gObj.elements[r][c] === 'Q') queens.push([r, c]);
+            }
+          }
+        }
+        const curR = pickNamedNumber(prims, ['i', 'r', 'row']);
+        const curC = pickNamedNumber(prims, ['j', 'c', 'col']);
+        const cr = curR && Number.isInteger(curR.val) && curR.val >= 0 && curR.val < N ? curR.val : null;
+        const cc = curC && Number.isInteger(curC.val) && curC.val >= 0 && curC.val < N ? curC.val : null;
+
+        const isAttacked = (r, c) =>
+          queens.some(([qr, qc]) => (qr !== r || qc !== c) && (qr === r || qc === c || Math.abs(qr - r) === Math.abs(qc - c)));
+
+        const cell = Math.min(36, Math.floor(252 / N));
+        const pad = 22;
+        const size = N * cell;
+        const W = size + pad * 2, H = size + pad * 2;
+        let svg = '';
+        for (let r = 0; r < N; r++) {
+          svg += `<text x="${pad - 7}" y="${pad + r * cell + cell / 2 + 3.5}" text-anchor="end" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${r}</text>`;
+          for (let c = 0; c < N; c++) {
+            if (r === 0) {
+              svg += `<text x="${pad + c * cell + cell / 2}" y="${pad - 6}" text-anchor="middle" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${c}</text>`;
+            }
+            const x = pad + c * cell, y = pad + r * cell;
+            const hasQ = queens.some(([qr, qc]) => qr === r && qc === c);
+            const isCur = r === cr && c === cc;
+            const atk = isAttacked(r, c);
+            const darkSq = (r + c) % 2 === 1;
+            let fill = darkSq ? 'var(--surface-2)' : 'var(--surface)';
+            if (hasQ) fill = 'rgba(21, 128, 61, 0.24)';
+            else if (isCur && atk) fill = 'rgba(220, 38, 38, 0.28)';
+            else if (isCur) fill = 'rgba(2, 132, 199, 0.24)';
+            else if (atk) fill = 'rgba(220, 38, 38, 0.10)';
+            const stroke = isCur ? (atk ? 'var(--danger, #dc2626)' : 'var(--accent)') : 'var(--border-col)';
+            svg += `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" fill="${fill}" stroke="${stroke}" stroke-width="${isCur ? 2 : 0.8}"></rect>`;
+            if (hasQ) {
+              svg += `<text x="${x + cell / 2}" y="${y + cell / 2 + 5}" text-anchor="middle" font-size="14" font-weight="800" fill="var(--success)" font-family="var(--font-mono)">Q</text>`;
+            } else if (isCur) {
+              svg += `<circle cx="${x + cell / 2}" cy="${y + cell / 2}" r="4.5" fill="${atk ? 'var(--danger, #dc2626)' : 'var(--accent)'}"></circle>`;
+            }
+          }
+        }
+        svg += `<rect x="${pad}" y="${pad}" width="${size}" height="${size}" fill="none" stroke="var(--fg-muted)" stroke-width="1.2" rx="2"></rect>`;
+        const ansObj = findNamedAnyList(frame, ['ans', 'res', 'solutions']);
+        const curAtk = cr !== null && cc !== null && isAttacked(cr, cc);
+        const diagCls = queens.length === N ? 'is-ok' : curAtk ? 'is-danger' : '';
+        const diagMsg = queens.length === N
+          ? `Valid ${N}-Queens placement found (${queens.length}/${N} queens safe).`
+          : cr !== null && cc !== null
+          ? `Testing (${cr}, ${cc}): ${curAtk ? 'under attack by an existing queen (prune branch)' : 'safe square'}.`
+          : `${queens.length} of ${N} queens placed; shaded red squares are under attack.`;
+
+        return (
+          `<div class="pt-rich-header">` +
+          `<span class="pt-rich-title">Live N-Queens Board (${N} x ${N})</span>` +
+          `<div class="pt-rich-meta-pills">` +
+          `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--success);">Queens ${queens.length}/${N}</span>` +
+          (ansObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">Solutions ${ansObj.elements.length}</span>` : '') +
+          `</div>` +
+          `</div>` +
+          `<div class="pt-rich-canvas-scroll">` +
+          `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 300)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live N-Queens board">${svg}</svg>` +
+          `</div>` +
+          `<div class="pt-live-diag-bar ${diagCls}">` +
+          `<span>${esc(diagMsg)}</span>` +
+          `<span class="pt-live-legend"><span><span class="pt-live-dot" style="background:rgba(21,128,61,0.30); border:1px solid var(--success);"></span>Queen</span><span><span class="pt-live-dot" style="background:rgba(220,38,38,0.18); border:1px solid var(--danger);"></span>Attacked</span></span>` +
+          `</div>`
+        );
+      }
+    }
+
+    // Sudoku (LC 36, 37)
+    if (lcNum === 36 || lcNum === 37) {
+      const bObj = findNamedAnyList(frame, ['board', 'grid']);
+      if (bObj && bObj.elements.length === 9 && bObj.elements.every((r) => Array.isArray(r) && r.length === 9)) {
+        const curR = pickNamedNumber(prims, ['r', 'i', 'row']);
+        const curC = pickNamedNumber(prims, ['c', 'j', 'col']);
+        const cr = curR && Number.isInteger(curR.val) ? curR.val : -1;
+        const cc = curC && Number.isInteger(curC.val) ? curC.val : -1;
+        const cell = 24, pad = 10, size = 9 * cell;
+        const W = size + pad * 2, H = size + pad * 2;
+        let svg = '';
+        for (let r = 0; r < 9; r++) {
+          for (let c = 0; c < 9; c++) {
+            const x = pad + c * cell, y = pad + r * cell;
+            const v = String(bObj.elements[r][c] ?? '.');
+            const isCur = r === cr && c === cc;
+            const sameBox = cr >= 0 && cc >= 0 && Math.floor(r / 3) === Math.floor(cr / 3) && Math.floor(c / 3) === Math.floor(cc / 3);
+            const peer = !isCur && (r === cr || c === cc || sameBox);
+            const fill = isCur ? 'rgba(2,132,199,0.26)' : peer ? 'rgba(2,132,199,0.07)' : 'var(--surface)';
+            svg += `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" fill="${fill}" stroke="var(--border-col)" stroke-width="0.7"></rect>`;
+            if (v !== '.' && v !== '0') {
+              svg += `<text x="${x + cell / 2}" y="${y + cell / 2 + 4}" text-anchor="middle" font-size="11" font-weight="${isCur ? '800' : '600'}" fill="${isCur ? 'var(--accent)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(v)}</text>`;
+            }
+          }
+        }
+        for (let k = 0; k <= 9; k += 3) {
+          const p = pad + k * cell;
+          svg +=
+            `<line x1="${p}" y1="${pad}" x2="${p}" y2="${pad + size}" stroke="var(--fg)" stroke-width="1.6"></line>` +
+            `<line x1="${pad}" y1="${p}" x2="${pad + size}" y2="${p}" stroke="var(--fg)" stroke-width="1.6"></line>`;
+        }
+        return (
+          `<div class="pt-rich-header"><span class="pt-rich-title">Live Sudoku Board (9 x 9)</span>` +
+          (cr >= 0 && cc >= 0 ? `<div class="pt-rich-meta-pills"><span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--accent);">cell (${cr}, ${cc})</span></div>` : '') +
+          `</div>` +
+          `<div class="pt-rich-canvas-scroll"><svg class="pt-live-area-svg" style="max-width:260px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live Sudoku board">${svg}</svg></div>`
+        );
+      }
+    }
+    return '';
+  }
+
+  // 8b. Live Prefix Trie Tree Visualiser (LC 208, 211, 212)
+  function detectAndRenderLiveTrie(frame, lcNum, history) {
+    const objs = frame?.heapObjects || [];
+    const hasTrieObj = objs.some((o) =>
+      o.type === 'instance' && (
+        /trie/i.test(String(o.className || '')) ||
+        (Array.isArray(o.fields) && o.fields.some((f) => f.name === 'children') && o.fields.some((f) => /end|word/i.test(f.name)))
+      )
+    );
+    if (!hasTrieObj && ![208, 211, 212].includes(lcNum)) return '';
+
+    // Build Trie model by inspecting both live dict children AND replayed inserted words in history
+    const root = { ch: 'root', end: false, children: new Map() };
+    const insertWord = (w, markEnd) => {
+      if (typeof w !== 'string' || !w.length || w.length > 16) return;
+      let cur = root;
+      for (const ch of w) {
+        if (!cur.children.has(ch)) cur.children.set(ch, { ch, end: false, children: new Map() });
+        cur = cur.children.get(ch);
+      }
+      if (markEnd) cur.end = true;
+    };
+
+    // Walk dict-based TrieNode objects if present
+    const byId = new Map(objs.map((o) => [o.id, o]));
+    const walkObjTrie = (objId, targetNode, depth, seen) => {
+      if (!objId || seen.has(objId) || depth > 10) return;
+      seen.add(objId);
+      const obj = byId.get(objId);
+      if (!obj || obj.type !== 'instance') return;
+      const endF = (obj.fields || []).find((f) => /end|word/i.test(f.name));
+      if (endF && endF.value === true) targetNode.end = true;
+      const chF = (obj.fields || []).find((f) => f.name === 'children');
+      if (chF && chF.kind === 'ref' && byId.has(chF.refId)) {
+        const cObj = byId.get(chF.refId);
+        if (cObj.type === 'dict' && Array.isArray(cObj.entries)) {
+          for (const [k, v] of cObj.entries.slice(0, 10)) {
+            const key = String(k).slice(0, 2);
+            if (!targetNode.children.has(key)) targetNode.children.set(key, { ch: key, end: false, children: new Map() });
+            if (typeof v === 'string' && byId.has(v)) walkObjTrie(v, targetNode.children.get(key), depth + 1, seen);
+          }
+        }
+      }
+    };
+    const rootCandidate = objs.find((o) => o.type === 'instance' && /trie/i.test(String(o.className || '')));
+    if (rootCandidate) walkObjTrie(rootCandidate.id, root, 0, new Set());
+
+    // Replay inserted words across history frames (handles 26-char list children cleanly)
+    const insertedWords = new Set();
+    const { frames, idx } = history;
+    for (let k = 0; k <= idx && k < frames.length; k++) {
+      const fr = frames[k];
+      const fn = String(fr?.funcName || '').toLowerCase();
+      const wObj = findNamedString(fr, ['word', 'w']);
+      if (wObj && (fn.includes('insert') || fn.includes('add'))) {
+        insertedWords.add(wObj.val);
+        insertWord(wObj.val, true);
+      }
+    }
+    const activeStrObj = findNamedString(frame, ['word', 'prefix', 'w']);
+    const activeCharObj = findNamedString(frame, ['c', 'ch']);
+    const activeWord = activeStrObj ? activeStrObj.val : '';
+    if (activeWord && !root.children.size) insertWord(activeWord, false);
+    if (!root.children.size) return '';
+
+    // Layout trie nodes via leaf-count DFS (cap 26 nodes)
+    const flatNodes = [];
+    const flatEdges = [];
+    let nextLeafX = 0;
+    const layout = (node, depth, pathStr) => {
+      if (flatNodes.length >= 26) return null;
+      const entry = { node, depth, pathStr, x: 0, y: 26 + depth * 36 };
+      flatNodes.push(entry);
+      const kids = Array.from(node.children.entries()).slice(0, 6);
+      const childEntries = [];
+      for (const [ch, child] of kids) {
+        const ce = layout(child, depth + 1, pathStr + ch);
+        if (ce) {
+          childEntries.push(ce);
+          flatEdges.push({ from: entry, to: ce, ch });
+        }
+      }
+      if (!childEntries.length) {
+        entry.x = nextLeafX++;
+      } else {
+        entry.x = (childEntries[0].x + childEntries[childEntries.length - 1].x) / 2;
+      }
+      return entry;
+    };
+    layout(root, 0, '');
+
+    const cols = Math.max(1, nextLeafX);
+    const maxDepth = Math.max(1, ...flatNodes.map((n) => n.depth));
+    const W = Math.max(300, Math.min(500, cols * 58 + 56));
+    const H = 36 + maxDepth * 36 + 24;
+    const xOf = (slot) => 34 + (cols === 1 ? (W - 68) / 2 : (slot / (cols - 1)) * (W - 68));
+
+    let svg = '';
+    for (const e of flatEdges) {
+      const x1 = xOf(e.from.x), y1 = e.from.y;
+      const x2 = xOf(e.to.x), y2 = e.to.y;
+      const onPath = activeWord && activeWord.startsWith(e.to.pathStr);
+      svg +=
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${onPath ? 'var(--accent)' : 'var(--border-col)'}" stroke-width="${onPath ? 2 : 1.3}"></line>` +
+        `<text x="${((x1 + x2) / 2 + 7).toFixed(1)}" y="${((y1 + y2) / 2 + 2).toFixed(1)}" font-size="9.5" font-weight="700" fill="${onPath ? 'var(--accent)' : 'var(--fg-secondary)'}" font-family="var(--font-mono)">${esc(e.ch)}</text>`;
+    }
+    for (const n of flatNodes) {
+      const cx = xOf(n.x), cy = n.y;
+      const onPath = activeWord && (n.pathStr === '' || activeWord.startsWith(n.pathStr));
+      const isEnd = n.node.end;
+      svg +=
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="12" fill="${isEnd ? 'rgba(21,128,61,0.20)' : onPath ? 'rgba(2,132,199,0.16)' : 'var(--surface)'}" stroke="${isEnd ? 'var(--success)' : onPath ? 'var(--accent)' : 'var(--border-col)'}" stroke-width="${isEnd || onPath ? 1.9 : 1.2}"></circle>` +
+        (isEnd ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9" fill="none" stroke="var(--success)" stroke-width="0.9" stroke-dasharray="2 1.5"></circle>` : '') +
+        `<text x="${cx.toFixed(1)}" y="${(cy + 3.5).toFixed(1)}" text-anchor="middle" font-size="${n.depth === 0 ? 8 : 10}" font-weight="700" fill="${isEnd ? 'var(--success)' : onPath ? 'var(--accent)' : 'var(--fg)'}" font-family="var(--font-mono)">${esc(n.depth === 0 ? 'root' : n.node.ch)}</text>`;
+    }
+
+    const fnName = frame?.funcName || 'Trie';
+    const diagMsg = activeWord
+      ? `Running ${fnName}("${activeWord}")${activeCharObj ? ` at char '${activeCharObj.val}'` : ''}; green double-rings mark complete words (is_end=True).`
+      : `Prefix tree holds ${insertedWords.size} inserted word${insertedWords.size === 1 ? '' : 's'}.`;
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live Prefix Trie Visualiser</span>` +
+      `<div class="pt-rich-meta-pills">` +
+      `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">${flatNodes.length} nodes</span>` +
+      (activeWord ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--accent);">${esc(fnName)}("${esc(activeWord)}")</span>` : '') +
+      `</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live prefix trie tree">${svg}</svg>` +
+      `</div>` +
+      `<div class="pt-live-diag-bar"><span>${esc(diagMsg)}</span></div>`
+    );
+  }
+
+  // 8c. Live Union-Find (DSU) Component Forest Visualiser
+  function detectAndRenderLiveDSU(frame, lcNum) {
+    const dsuLcs = new Set([684, 685, 721, 547, 323, 261, 399, 765, 1319]);
+    const pObj = findNamedList(frame, ['parent', 'p', 'uf', 'fa', 'roots']);
+    const edgesObj = findNamedAnyList(frame, ['edges', 'connections', 'pairs']);
+    if (!pObj || pObj.elements.length < 3 || pObj.elements.length > 14) return '';
+    if (!dsuLcs.has(lcNum) && !(edgesObj && ['parent', 'uf', 'fa'].includes(pObj.name.toLowerCase()))) return '';
+
+    const p = pObj.elements;
+    const n = p.length;
+    const oneIndexed = p.every((v) => Number.isInteger(v) && v >= 1 && v <= n) && p[0] !== 0;
+    const zeroIndexed = p.every((v) => Number.isInteger(v) && v >= 0 && v < n);
+    if (!oneIndexed && !zeroIndexed) return '';
+
+    const offset = oneIndexed ? 1 : 0;
+    const findRoot = (idx) => {
+      let cur = idx;
+      const seen = new Set();
+      while (!seen.has(cur)) {
+        seen.add(cur);
+        const nxt = p[cur] - offset;
+        if (nxt === cur || nxt < 0 || nxt >= n) break;
+        cur = nxt;
+      }
+      return cur;
+    };
+
+    const groups = new Map();
+    for (let i = 0; i < n; i++) {
+      const rt = findRoot(i);
+      if (!groups.has(rt)) groups.set(rt, []);
+      groups.get(rt).push(i);
+    }
+
+    const prims = extractPrimitivesMap(frame);
+    const activeNodes = new Set();
+    for (const k of ['x', 'y', 'u', 'v', 'a', 'b', 'px', 'py', 'pa', 'pb']) {
+      if (Number.isInteger(prims[k])) activeNodes.add(prims[k] - offset);
+    }
+
+    const palette = ['var(--accent)', 'var(--success)', 'var(--warn, #d97706)', 'var(--violet, #7c3aed)', 'var(--danger, #dc2626)', 'var(--fg-secondary)'];
+    const compColor = new Map();
+    let ci = 0;
+    for (const rt of groups.keys()) {
+      compColor.set(rt, palette[ci % palette.length]);
+      ci++;
+    }
+
+    const stepX = Math.min(54, Math.max(38, Math.floor(420 / n)));
+    const padL = 28, padR = 28;
+    const W = Math.max(300, padL + (n - 1) * stepX + padR);
+    const H = 122;
+    const nodeY = 74;
+
+    let svg = `<defs><marker id="pt-dsu-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--fg-muted)"></path></marker></defs>`;
+
+    for (let i = 0; i < n; i++) {
+      const parentIdx = p[i] - offset;
+      const x1 = padL + i * stepX;
+      if (parentIdx !== i && parentIdx >= 0 && parentIdx < n) {
+        const x2 = padL + parentIdx * stepX;
+        const arcH = Math.max(20, 52 - Math.abs(parentIdx - i) * 5);
+        svg += `<path d="M ${x1.toFixed(1)} ${nodeY - 15} Q ${((x1 + x2) / 2).toFixed(1)} ${arcH} ${x2.toFixed(1)} ${nodeY - 16}" fill="none" stroke="var(--fg-muted)" stroke-width="1.4" marker-end="url(#pt-dsu-arr)"></path>`;
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      const cx = padL + i * stepX;
+      const rt = findRoot(i);
+      const col = compColor.get(rt);
+      const isRoot = (p[i] - offset) === i;
+      const isAct = activeNodes.has(i);
+      svg +=
+        `<circle cx="${cx.toFixed(1)}" cy="${nodeY}" r="14" fill="${isAct ? `color-mix(in srgb, ${col} 24%, var(--surface))` : `color-mix(in srgb, ${col} 10%, var(--surface))`}" stroke="${col}" stroke-width="${isRoot || isAct ? 2.1 : 1.3}"></circle>` +
+        (isRoot ? `<circle cx="${cx.toFixed(1)}" cy="${nodeY}" r="17.5" fill="none" stroke="${col}" stroke-width="0.9" stroke-dasharray="2.5 2"></circle>` : '') +
+        `<text x="${cx.toFixed(1)}" y="${nodeY + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--fg)" font-family="var(--font-mono)">${i + offset}</text>` +
+        `<text x="${cx.toFixed(1)}" y="${nodeY + 28}" text-anchor="middle" font-size="8.5" fill="${isRoot ? col : 'var(--fg-muted)'}" font-family="var(--font-mono)">${isRoot ? 'root' : `p=${p[i]}`}</text>`;
+    }
+
+    // Check if active edge (a, b) or (u, v) is already connected (cycle!)
+    const uVal = prims.u !== undefined ? prims.u : prims.a;
+    const vVal = prims.v !== undefined ? prims.v : prims.b;
+    let cycleEdge = false;
+    if (Number.isInteger(uVal) && Number.isInteger(vVal)) {
+      const ui = uVal - offset, vi = vVal - offset;
+      if (ui >= 0 && ui < n && vi >= 0 && vi < n && findRoot(ui) === findRoot(vi)) {
+        cycleEdge = true;
+      }
+    }
+    const diagCls = cycleEdge ? 'is-danger' : '';
+    const diagMsg = cycleEdge
+      ? `Redundant edge (${uVal}, ${vVal}): both nodes already belong to component root ${findRoot(uVal - offset) + offset}!`
+      : `${groups.size} disjoint component${groups.size === 1 ? '' : 's'} across ${n} nodes (dashed rings mark component roots).`;
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live Union-Find Forest: <code>${esc(pObj.name)}</code></span>` +
+      `<div class="pt-rich-meta-pills"><span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">${groups.size} components</span></div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 520)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live Union-Find forest">${svg}</svg>` +
+      `</div>` +
+      `<div class="pt-live-diag-bar ${diagCls}"><span>${esc(diagMsg)}</span></div>`
+    );
+  }
+
+  // 8d. Live 2D Coordinate Plane Visualiser (LC 1584, 149, 587, 973, 2013)
+  function detectAndRenderLive2DPoints(frame, lcNum) {
+    const geomLcs = new Set([149, 587, 973, 1584, 2013, 939]);
+    const ptsObj = findNamedAnyList(frame, ['points', 'trees', 'pts', 'coords']);
+    if (!ptsObj) return '';
+    const pts = (ptsObj.elements || []).filter((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'number');
+    if (pts.length < 2 || pts.length > 24) return '';
+    if (!geomLcs.has(lcNum) && !['points', 'trees', 'coords'].includes(ptsObj.name.toLowerCase())) return '';
+
+    const prims = extractPrimitivesMap(frame);
+    const visObj = findNamedAnyList(frame, ['vis', 'visited']);
+    const lowerObj = findNamedAnyList(frame, ['lower', 'lo_hull', 'hull']);
+    const upperObj = findNamedAnyList(frame, ['upper', 'up_hull']);
+    const candPObj = findNamedAnyList(frame, ['p', 'pt', 'cur']);
+    const iObj = pickNamedNumber(prims, ['i']);
+    const jObj = pickNamedNumber(prims, ['j']);
+    const bestObj = pickNamedNumber(prims, ['best', 'ans', 'res', 'cost']);
+
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    if (lcNum === 973) { xs.push(0); ys.push(0); }
+    const minX = Math.min(...xs), maxX = Math.max(...xs);
+    const minY = Math.min(...ys), maxY = Math.max(...ys);
+    const padX = Math.max(1, (maxX - minX) * 0.14);
+    const padY = Math.max(1, (maxY - minY) * 0.18);
+    const loX = minX - padX, hiX = maxX + padX;
+    const loY = minY - padY, hiY = maxY + padY;
+
+    const W = 380, H = 186, padL = 34, padR = 20, padT = 16, padB = 26;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const xOf = (x) => padL + ((x - loX) / Math.max(1e-6, hiX - loX)) * plotW;
+    const yOf = (y) => padT + plotH - ((y - loY) / Math.max(1e-6, hiY - loY)) * plotH;
+
+    let svg =
+      `<rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" rx="4" fill="var(--surface)" stroke="var(--border-col)" stroke-width="0.9"></rect>` +
+      `<text x="${padL}" y="${H - 8}" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">x:${minX}</text>` +
+      `<text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">x:${maxX}</text>` +
+      `<text x="${padL - 5}" y="${padT + 8}" text-anchor="end" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${maxY}</text>` +
+      `<text x="${padL - 5}" y="${padT + plotH}" text-anchor="end" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">${minY}</text>`;
+
+    // Convex hull polylines (LC 587)
+    const drawPoly = (arrObj, col) => {
+      if (!arrObj) return '';
+      const valid = arrObj.elements.filter((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'number');
+      if (valid.length < 2) return '';
+      const str = valid.map((p) => `${xOf(p[0]).toFixed(1)},${yOf(p[1]).toFixed(1)}`).join(' ');
+      return `<polyline points="${str}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linejoin="round"></polyline>`;
+    };
+    svg += drawPoly(lowerObj, 'var(--accent)');
+    svg += drawPoly(upperObj, 'var(--success)');
+
+    // Active candidate pair edge (LC 149 collinear line or LC 1584 MST edge)
+    const ci = iObj && Number.isInteger(iObj.val) && iObj.val >= 0 && iObj.val < pts.length ? iObj.val : null;
+    const cj = jObj && Number.isInteger(jObj.val) && jObj.val >= 0 && jObj.val < pts.length ? jObj.val : null;
+    let pairNote = '';
+    if (ci !== null && cj !== null && ci !== cj) {
+      const p1 = pts[ci], p2 = pts[cj];
+      const dist = Math.abs(p1[0] - p2[0]) + Math.abs(p1[1] - p2[1]);
+      svg +=
+        `<line x1="${xOf(p1[0]).toFixed(1)}" y1="${yOf(p1[1]).toFixed(1)}" x2="${xOf(p2[0]).toFixed(1)}" y2="${yOf(p2[1]).toFixed(1)}" stroke="var(--accent)" stroke-width="1.8" stroke-dasharray="4 3"></line>` +
+        (lcNum === 1584
+          ? `<text x="${((xOf(p1[0]) + xOf(p2[0])) / 2).toFixed(1)}" y="${((yOf(p1[1]) + yOf(p2[1])) / 2 - 5).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">d=${dist}</text>`
+          : '');
+      pairNote = lcNum === 1584
+        ? `Edge (${p1[0]},${p1[1]}) to (${p2[0]},${p2[1]}): Manhattan distance ${dist}.`
+        : `Checking slope between P${ci}(${p1[0]},${p1[1]}) and P${cj}(${p2[0]},${p2[1]}).`;
+    }
+
+    // Origin rays for K Closest (LC 973)
+    if (lcNum === 973) {
+      const ox = xOf(0), oy = yOf(0);
+      pts.forEach((p) => {
+        svg += `<line x1="${ox.toFixed(1)}" y1="${oy.toFixed(1)}" x2="${xOf(p[0]).toFixed(1)}" y2="${yOf(p[1]).toFixed(1)}" stroke="var(--border-col)" stroke-width="1" stroke-dasharray="3 2"></line>`;
+      });
+      svg += `<circle cx="${ox.toFixed(1)}" cy="${oy.toFixed(1)}" r="3.5" fill="var(--fg-muted)"></circle>`;
+    }
+
+    const candPt = candPObj && candPObj.elements.length === 2 && typeof candPObj.elements[0] === 'number' ? candPObj.elements : null;
+    pts.forEach((p, idx) => {
+      const cx = xOf(p[0]), cy = yOf(p[1]);
+      const isVis = visObj && visObj.elements[idx] === true;
+      const isCand = candPt && p[0] === candPt[0] && p[1] === candPt[1];
+      const isPair = idx === ci || idx === cj;
+      const col = isCand ? 'var(--warn, #d97706)' : isPair ? 'var(--accent)' : isVis ? 'var(--success)' : 'var(--fg)';
+      svg +=
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isCand || isPair ? 5 : 3.8}" fill="${isCand || isPair || isVis ? col : 'var(--surface)'}" stroke="${col}" stroke-width="1.6"></circle>` +
+        `<text x="${(cx + 6).toFixed(1)}" y="${(cy - 5).toFixed(1)}" font-size="8.5" font-weight="${isCand || isPair ? '700' : '500'}" fill="${isCand || isPair ? col : 'var(--fg-secondary)'}" font-family="var(--font-mono)">(${p[0]},${p[1]})</text>`;
+    });
+
+    const diagMsg = pairNote ||
+      (lowerObj || upperObj
+        ? `Convex hull chains: lower=${lowerObj ? lowerObj.elements.length : 0} pts (blue), upper=${upperObj ? upperObj.elements.length : 0} pts (green)${candPt ? `, testing (${candPt[0]},${candPt[1]})` : ''}.`
+        : `Plotting ${pts.length} coordinates in 2D space.`);
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live 2D Coordinate Plane: <code>${esc(ptsObj.name)}</code></span>` +
+      `<div class="pt-rich-meta-pills">` +
+      (bestObj ? `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px; color:var(--success);">${esc(bestObj.name)}=${bestObj.val}</span>` : '') +
+      `<span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">${pts.length} pts</span>` +
+      `</div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${W}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live 2D coordinate plane">${svg}</svg>` +
+      `</div>` +
+      `<div class="pt-live-diag-bar"><span>${esc(diagMsg)}</span></div>`
+    );
+  }
+
+  // 8e. Live Binary Bitmask Ribbon Visualiser
+  function detectAndRenderLiveBitmask(frame, lcNum) {
+    const bitLcs = new Set([847, 1125, 136, 137, 260, 190, 191, 201, 268, 338, 371]);
+    const prims = extractPrimitivesMap(frame);
+    const bitNames = ['mask', 'full_mask', 'new_mask', 'next_mask', 'bitmask', 'ones', 'twos', 'x', 'xor', 'res', 'ans', 'n'];
+    const rows = [];
+    for (const nm of bitNames) {
+      for (const [k, v] of Object.entries(prims)) {
+        if (k.toLowerCase() === nm && typeof v === 'number' && Number.isInteger(v)) {
+          if (!rows.some((r) => r.name === k)) rows.push({ name: k, val: v });
+        }
+      }
+      if (rows.length >= 4) break;
+    }
+    const hasExplicitMask = rows.some((r) => ['mask', 'full_mask', 'new_mask', 'next_mask', 'bitmask', 'ones', 'twos'].includes(r.name.toLowerCase()));
+    if (!rows.length || (!bitLcs.has(lcNum) && !hasExplicitMask)) return '';
+
+    const nVal = Number.isInteger(prims.n) && prims.n >= 2 && prims.n <= 12 ? prims.n : null;
+    const maxAbs = Math.max(1, ...rows.map((r) => Math.abs(r.val)));
+    let bits = 8;
+    if (nVal && prims.full_mask === (1 << nVal) - 1) bits = nVal;
+    else if (maxAbs < 16) bits = 4;
+    else if (maxAbs < 256) bits = 8;
+    else bits = 12;
+
+    const cell = 24, padL = 78, padR = 54, rowH = 26, padT = 18;
+    const W = padL + bits * cell + padR;
+    const H = padT + rows.length * rowH + 14;
+
+    let svg = '';
+    for (let b = bits - 1; b >= 0; b--) {
+      const x = padL + (bits - 1 - b) * cell;
+      svg += `<text x="${x + cell / 2}" y="12" text-anchor="middle" font-size="8.5" fill="var(--fg-muted)" font-family="var(--font-mono)">b${b}</text>`;
+    }
+
+    rows.forEach((row, ri) => {
+      const y = padT + ri * rowH;
+      const unsigned = row.val >>> 0;
+      svg += `<text x="${padL - 8}" y="${y + 15.5}" text-anchor="end" font-size="9.5" font-weight="650" fill="var(--fg-secondary)" font-family="var(--font-mono)">${esc(row.name)}</text>`;
+      for (let b = bits - 1; b >= 0; b--) {
+        const x = padL + (bits - 1 - b) * cell;
+        const bit = (unsigned >>> b) & 1;
+        svg +=
+          `<rect x="${x + 1.5}" y="${y + 1}" width="${cell - 3}" height="20" rx="3.5" fill="${bit ? 'rgba(2, 132, 199, 0.24)' : 'var(--surface)'}" stroke="${bit ? 'var(--accent)' : 'var(--border-col)'}" stroke-width="${bit ? 1.5 : 0.9}"></rect>` +
+          `<text x="${x + cell / 2}" y="${y + 15}" text-anchor="middle" font-size="10.5" font-weight="${bit ? '750' : '450'}" fill="${bit ? 'var(--accent)' : 'var(--fg-muted)'}" font-family="var(--font-mono)">${bit}</text>`;
+      }
+      svg += `<text x="${padL + bits * cell + 8}" y="${y + 15.5}" font-size="9.5" font-weight="600" fill="var(--fg)" font-family="var(--font-mono)">= ${row.val}</text>`;
+    });
+
+    const maskRow = rows.find((r) => r.name.toLowerCase() === 'mask');
+    const popcount = (x) => {
+      let c = 0, v = x >>> 0;
+      while (v) { v &= v - 1; c++; }
+      return c;
+    };
+    const diagMsg = maskRow && nVal
+      ? `Bitmask has ${popcount(maskRow.val)} / ${nVal} bits set${prims.u !== undefined ? `, current node u=${prims.u}` : ''}.`
+      : `Live ${bits}-bit binary state for ${rows.map((r) => r.name).join(', ')}.`;
+
+    return (
+      `<div class="pt-rich-header">` +
+      `<span class="pt-rich-title">Live Bitmask Ribbon Visualiser</span>` +
+      `<div class="pt-rich-meta-pills"><span class="stat-pill tabular" style="font-size:10px; padding:1px 6px;">${bits}-bit view</span></div>` +
+      `</div>` +
+      `<div class="pt-rich-canvas-scroll">` +
+      `<svg class="pt-live-area-svg" style="max-width:${Math.min(W, 480)}px;" viewBox="0 0 ${W} ${H}" role="img" aria-label="Live binary bitmask state">${svg}</svg>` +
+      `</div>` +
+      `<div class="pt-live-diag-bar"><span>${esc(diagMsg)}</span></div>`
+    );
+  }
+
+  function detectAndRenderLivePriorityVisual(frame, prevFrame) {
+    const prob = B()?.currentProblem?.() || null;
+    const lcNum = extractProblemLcNum(prob);
+    const history = getActiveTraceHistory(frame);
+    const ctxFrame = buildContextFrame(frame);
+
+    const linkedList = detectAndRenderLiveLinkedList(ctxFrame, lcNum);
+    if (linkedList) return linkedList;
+
+    const trie = detectAndRenderLiveTrie(ctxFrame, lcNum, history);
+    if (trie) return trie;
+
+    const boardPuzzle = detectAndRenderLiveBoardPuzzle(ctxFrame, lcNum);
+    if (boardPuzzle) return boardPuzzle;
+
+    if (lcNum === 42) {
+      const arr = findPrimaryNumericList(ctxFrame, ['height', 'heights', 'bars', 'elevation', 'nums']);
+      if (arr && arr.elements.length >= 3) {
+        return renderLiveTrappingRainHtml(arr.elements, ctxFrame, prevFrame, history);
+      }
+    }
+    if (lcNum === 11) {
+      const arr = findPrimaryNumericList(ctxFrame, ['height', 'heights', 'bars', 'nums']);
+      if (arr && arr.elements.length >= 2) {
+        return renderLiveContainerWaterHtml(arr.elements, ctxFrame, history);
+      }
+    }
+    if (lcNum === 84) {
+      const arr = findPrimaryNumericList(ctxFrame, ['heights', 'height', 'bars', 'nums']);
+      if (arr && arr.elements.length >= 2) {
+        return renderLiveHistogramHtml(arr.elements, ctxFrame);
+      }
+    }
+    if ([121, 122, 123, 188, 309].includes(lcNum)) {
+      const arr = findPrimaryNumericList(ctxFrame, ['prices', 'nums', 'arr']);
+      if (arr && arr.elements.length >= 2) {
+        return renderLiveStockHtml(arr.elements, ctxFrame);
+      }
+    }
+
+    const intervals = detectAndRenderLiveIntervals(ctxFrame, lcNum);
+    if (intervals) return intervals;
+
+    const pts2D = detectAndRenderLive2DPoints(ctxFrame, lcNum);
+    if (pts2D) return pts2D;
+
+    const dsu = detectAndRenderLiveDSU(ctxFrame, lcNum);
+    if (dsu) return dsu;
+
+    const heap = detectAndRenderLiveHeap(ctxFrame, lcNum);
+    if (heap) return heap;
+
+    const mono = detectAndRenderLiveMonoStackDeque(ctxFrame, prevFrame, lcNum);
+    if (mono) return mono;
+
+    const bsearch = detectAndRenderLiveBinarySearch(ctxFrame, lcNum, history);
+    if (bsearch) return bsearch;
+
+    const bitmask = detectAndRenderLiveBitmask(ctxFrame, lcNum);
+    if (bitmask) return bitmask;
+
+    return '';
+  }
+
   function detectAndRenderLive1DVisual(frame, prevFrame) {
     const prob = B()?.currentProblem?.() || null;
     const lcNum = extractProblemLcNum(prob);
     const history = getActiveTraceHistory(frame);
+    const ctxFrame = buildContextFrame(frame);
 
-    if (lcNum === 42) {
-      const arr = findPrimaryNumericList(frame, ['height', 'heights', 'bars', 'elevation', 'nums']);
-      if (arr && arr.elements.length >= 3) {
-        return renderLiveTrappingRainHtml(arr.elements, frame, prevFrame, history);
-      }
-    }
-    if (lcNum === 11) {
-      const arr = findPrimaryNumericList(frame, ['height', 'heights', 'bars', 'nums']);
-      if (arr && arr.elements.length >= 2) {
-        return renderLiveContainerWaterHtml(arr.elements, frame, history);
-      }
-    }
-    if (lcNum === 84) {
-      const arr = findPrimaryNumericList(frame, ['heights', 'height', 'bars', 'nums']);
-      if (arr && arr.elements.length >= 2) {
-        return renderLiveHistogramHtml(arr.elements, frame);
-      }
-    }
-    if ([121, 122, 123, 188, 309].includes(lcNum)) {
-      const arr = findPrimaryNumericList(frame, ['prices', 'nums', 'arr']);
-      if (arr && arr.elements.length >= 2) {
-        return renderLiveStockHtml(arr.elements, frame);
-      }
-    }
+    const strVis = detectAndRenderLiveStringVisual(ctxFrame, prevFrame, lcNum, history);
+    if (strVis) return strVis;
 
-    // General 1D bar/window overlay when frame has a 1D numeric array and at least 2 active pointers
-    const arr = findPrimaryNumericList(frame, ['nums', 'height', 'heights', 'arr', 'mountainArr', 'temperatures', 'piles', 'stones', 'prices']);
+    const dp1D = detectAndRenderLive1DDP(ctxFrame, prevFrame, lcNum);
+    if (dp1D) return dp1D;
+
+    // General 1D bar/window overlay when frame has a 1D numeric array and at least 2 active pointers (including slow/fast)
+    const arr = findPrimaryNumericList(ctxFrame, ['nums', 'height', 'heights', 'arr', 'mountainArr', 'temperatures', 'piles', 'stones', 'prices']);
     if (arr && arr.elements.length >= 3 && arr.elements.length <= 20) {
-      const prims = extractPrimitivesMap(frame);
+      const prims = extractPrimitivesMap(ctxFrame);
       const ptrHits = [
-        pickNamedNumber(prims, ['l', 'left', 'lo', 'low', 'start']),
-        pickNamedNumber(prims, ['r', 'right', 'hi', 'high', 'end']),
+        pickNamedNumber(prims, ['l', 'left', 'lo', 'low', 'start', 'slow']),
+        pickNamedNumber(prims, ['r', 'right', 'hi', 'high', 'end', 'fast']),
         pickNamedNumber(prims, ['mid', 'm']),
         pickNamedNumber(prims, ['i', 'idx']),
         pickNamedNumber(prims, ['j']),
       ].filter((x) => x && Number.isInteger(x.val) && x.val >= 0 && x.val < arr.elements.length);
       const distinctNames = new Set(ptrHits.map((x) => x.name));
       if (distinctNames.size >= 2) {
-        return renderLiveArrayWindowHtml(arr, frame);
+        return renderLiveArrayWindowHtml(arr, ctxFrame);
       }
     }
     return '';
@@ -1897,6 +3751,11 @@
     const tree = detectBinaryTree(frame);
     if (tree) {
       renderRichContent(renderTreeVisualHtml(tree));
+      return;
+    }
+    const priorityVis = detectAndRenderLivePriorityVisual(frame, prevFrame);
+    if (priorityVis) {
+      renderRichContent(priorityVis);
       return;
     }
     const mat = detectMatrix2D(frame);

@@ -2274,11 +2274,27 @@ console.log('UNDO_REDO_ENGINE_OK');
         self.assertIn('wrap="off"', html)
         self.assertIn("font-variant-ligatures: none;", html)
         self.assertIn("stage.style.minWidth = `${neededW}px`;", html)
-        # 9. Live step-by-step area / water / histogram / pointer execution visualisers
-        self.assertIn("renderLiveTrappingRainHtml", v3_js)
-        self.assertIn("renderLiveContainerWaterHtml", v3_js)
-        self.assertIn("renderLiveHistogramHtml", v3_js)
-        self.assertIn("detectAndRenderLive1DVisual", v3_js)
+        # 9. Live step-by-step execution visualisers across all visual problem families
+        for sym in [
+            "renderLiveTrappingRainHtml",
+            "renderLiveContainerWaterHtml",
+            "renderLiveHistogramHtml",
+            "detectAndRenderLiveLinkedList",
+            "detectAndRenderLiveIntervals",
+            "detectAndRenderLiveMonoStackDeque",
+            "detectAndRenderLiveBinarySearch",
+            "detectAndRenderLiveStringVisual",
+            "detectAndRenderLive1DDP",
+            "detectAndRenderLiveHeap",
+            "detectAndRenderLiveBoardPuzzle",
+            "detectAndRenderLiveTrie",
+            "detectAndRenderLiveDSU",
+            "detectAndRenderLive2DPoints",
+            "detectAndRenderLiveBitmask",
+            "detectAndRenderLivePriorityVisual",
+            "detectAndRenderLive1DVisual",
+        ]:
+            self.assertIn(sym, v3_js)
 
 
 if __name__ == "__main__":
