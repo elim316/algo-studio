@@ -1291,9 +1291,11 @@
         if (overPart > 1e-6) {
           const okH = okPart * unitPx;
           const ovH = overPart * unitPx;
+          const ovY = barTopY - okH - ovH;
+          const lblY = ovH >= 14 ? ovY + ovH / 2 + 3 : Math.max(11, ovY - 4);
           svg +=
-            `<rect x="${x + 1.5}" y="${(barTopY - okH - ovH).toFixed(1)}" width="${cell - 3}" height="${ovH.toFixed(1)}" fill="rgba(220, 38, 38, 0.36)" stroke="var(--danger, #dc2626)" stroke-width="1.6" rx="1.5"></rect>` +
-            `<text x="${(x + cell / 2).toFixed(1)}" y="${Math.max(11, barTopY - okH - ovH - 4).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">+${Number(overPart.toFixed(1))}</text>`;
+            `<rect x="${x + 1.5}" y="${ovY.toFixed(1)}" width="${cell - 3}" height="${ovH.toFixed(1)}" fill="rgba(220, 38, 38, 0.34)" stroke="var(--danger, #dc2626)" stroke-width="1.6" rx="1.5"></rect>` +
+            `<text x="${(x + cell / 2).toFixed(1)}" y="${lblY.toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="750" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">+${Number(overPart.toFixed(1))}</text>`;
         }
       } else if (cnt < -1e-6) {
         svg +=
@@ -1306,9 +1308,11 @@
       if (underHit) {
         const startH = Math.max(0, cnt) * unitPx;
         const gapH = underHit.diff * unitPx;
+        const gapY = barTopY - startH - gapH;
+        const lblY = gapH >= 14 ? gapY + gapH / 2 + 3 : Math.max(11, gapY - 4);
         svg +=
-          `<rect x="${x + 2}" y="${(barTopY - startH - gapH).toFixed(1)}" width="${cell - 4}" height="${gapH.toFixed(1)}" fill="rgba(217, 119, 6, 0.22)" stroke="var(--warn, #d97706)" stroke-width="1.4" stroke-dasharray="3 2" rx="1.5"></rect>` +
-          `<text x="${(x + cell / 2).toFixed(1)}" y="${Math.max(11, barTopY - startH - gapH - 4).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--warn, #b45309)" font-family="var(--font-mono)">-${underHit.diff}</text>`;
+          `<rect x="${x + 2}" y="${gapY.toFixed(1)}" width="${cell - 4}" height="${gapH.toFixed(1)}" fill="rgba(217, 119, 6, 0.22)" stroke="var(--warn, #d97706)" stroke-width="1.4" stroke-dasharray="3 2" rx="1.5"></rect>` +
+          `<text x="${(x + cell / 2).toFixed(1)}" y="${lblY.toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="750" fill="var(--warn, #b45309)" font-family="var(--font-mono)">-${underHit.diff}</text>`;
       }
 
       // Floating +delta pill on current step
@@ -1353,14 +1357,14 @@
       const lx2 = padL + (curL + 1) * cell;
       svg +=
         `<line x1="${padL}" y1="${ly.toFixed(1)}" x2="${lx2.toFixed(1)}" y2="${ly.toFixed(1)}" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="4 3"></line>` +
-        `<text x="${(padL + 4).toFixed(1)}" y="${Math.max(11, ly - 4).toFixed(1)}" font-size="8.5" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${esc(curInfo.lMaxObj.name)}=${curLMax}</text>`;
+        `<text x="${(padL + 4).toFixed(1)}" y="${Math.max(11, ly - 4).toFixed(1)}" font-size="8.5" font-weight="700" fill="var(--accent)" stroke="var(--bg-subtle)" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke" font-family="var(--font-mono)">${esc(curInfo.lMaxObj.name)}=${curLMax}</text>`;
     }
     if (curRMax !== null && curR !== null && curR >= 0 && curR < n) {
       const ry = baseY - curRMax * unitPx;
       const rx1 = padL + curR * cell;
       svg +=
         `<line x1="${rx1.toFixed(1)}" y1="${ry.toFixed(1)}" x2="${(padL + plotW).toFixed(1)}" y2="${ry.toFixed(1)}" stroke="var(--danger, #dc2626)" stroke-width="1.6" stroke-dasharray="4 3"></line>` +
-        `<text x="${(padL + plotW - 4).toFixed(1)}" y="${Math.max(11, ry - 4).toFixed(1)}" text-anchor="end" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" font-family="var(--font-mono)">${esc(curInfo.rMaxObj.name)}=${curRMax}</text>`;
+        `<text x="${(padL + plotW - 4).toFixed(1)}" y="${Math.max(11, ry - 4).toFixed(1)}" text-anchor="end" font-size="8.5" font-weight="700" fill="var(--danger, #dc2626)" stroke="var(--bg-subtle)" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke" font-family="var(--font-mono)">${esc(curInfo.rMaxObj.name)}=${curRMax}</text>`;
     }
 
     // Optional prefix/suffix array step overlays
@@ -1386,8 +1390,14 @@
       diagMsg = `Negative water (${nc.counted}) added at col ${nc.col}: update left_max/right_max before subtracting height[${nc.col}].`;
     } else if (overCols.length) {
       diagCls = 'is-danger';
-      const oc = overCols[0];
-      diagMsg = `Overcount at col ${oc.col}: your code counted ${oc.counted}, expected ${oc.expected} (+${oc.diff} extra).`;
+      if (overCols.length === 1) {
+        const oc = overCols[0];
+        diagMsg = `Overcount at col ${oc.col}: your code counted ${oc.counted}, expected ${oc.expected} (+${oc.diff} extra).`;
+      } else {
+        const totalExtra = Number(overCols.reduce((acc, o) => acc + o.diff, 0).toFixed(1));
+        const colList = overCols.map((o) => o.col).join(', ');
+        diagMsg = `Overcounted by +${totalExtra} across ${overCols.length} cols (${colList}): your water is ${curAccVal !== null ? curAccVal : '?'}, expected ${expectedTotal}.`;
+      }
     } else if (isReturn && curAccVal !== null && curAccVal !== expectedTotal) {
       diagCls = curAccVal > expectedTotal ? 'is-danger' : 'is-warn';
       const gap = curAccVal - expectedTotal;
@@ -1395,8 +1405,12 @@
       diagMsg = `${gap > 0 ? 'Overcounted' : 'Undercounted'} by ${Math.abs(gap)} (returned ${curAccVal}, expected ${expectedTotal}).${detail}`;
     } else if (underCols.length) {
       diagCls = 'is-warn';
-      const uc = underCols[0];
-      diagMsg = `Undercount at col ${uc.col}: swept past with ${uc.counted}, expected ${uc.expected} (missed ${uc.diff}).`;
+      if (underCols.length === 1) {
+        const uc = underCols[0];
+        diagMsg = `Undercount at col ${uc.col}: swept past with ${uc.counted}, expected ${uc.expected} (missed ${uc.diff}).`;
+      } else {
+        diagMsg = `Undercounted across ${underCols.length} cols: ${underCols.map((u) => `col ${u.col} (-${u.diff})`).join(', ')}.`;
+      }
     } else if (curStepDeltaEvent) {
       diagCls = 'is-ok';
       if (curStepDeltaEvent.isStack) {
@@ -1491,7 +1505,7 @@
     const baseY = yOf(0);
 
     let svg = '';
-    const stepTick = maxH <= 8 ? 1 : maxH <= 16 ? 2 : Math.ceil(maxH / 5);
+    const stepTick = maxH <= 5 ? 1 : Math.ceil(maxH / 4);
     for (let v = 0; v <= maxH; v += stepTick) {
       const y = yOf(v);
       svg +=
@@ -1540,12 +1554,13 @@
 
     if (trueCurArea !== null) {
       const wx1 = xOf(curL), wx2 = xOf(curR), wy = yOf(curWaterH);
-      const badgeW = 140;
+      const pillTxt = `${curW} x ${curWaterH} = ${trueCurArea}`;
+      const badgeW = Math.max(66, Math.round(pillTxt.length * 6.8 + 18));
       const bx = Math.max(padL + 4, Math.min(W - padR - badgeW - 4, (wx1 + wx2) / 2 - badgeW / 2));
-      const by = Math.min(baseY - 12, Math.max(padT + 14, (wy + baseY) / 2 + 4));
+      const by = Math.min(baseY - 10, Math.max(padT + 14, wy + Math.min(22, Math.max(14, (baseY - wy) * 0.4))));
       svg +=
-        `<rect x="${bx.toFixed(1)}" y="${(by - 13).toFixed(1)}" width="${badgeW}" height="20" rx="5" fill="var(--surface)" fill-opacity="0.93" stroke="var(--accent)" stroke-width="1.1"></rect>` +
-        `<text x="${(bx + badgeW / 2).toFixed(1)}" y="${by.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${curW} x ${curWaterH} = ${trueCurArea}</text>`;
+        `<rect x="${bx.toFixed(1)}" y="${(by - 13).toFixed(1)}" width="${badgeW}" height="20" rx="5" fill="var(--surface)" fill-opacity="0.96" stroke="var(--accent)" stroke-width="1.1"></rect>` +
+        `<text x="${(bx + badgeW / 2).toFixed(1)}" y="${by.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${pillTxt}</text>`;
     }
 
     svg +=
@@ -1616,13 +1631,18 @@
     const hObj = pickNamedNumber(prims, ['h', 'height', 'bar_h', 'cur_h']);
     const wObj = pickNamedNumber(prims, ['w', 'width']);
 
-    // Infer active rectangle bounds if available
+    // Infer active rectangle bounds if available (avoid uninitialised pass-1 bounds)
     let rectSpan = null;
     if (leftArr && rightArr && curI !== null && leftArr.elements.length === n && rightArr.elements.length === n) {
       const lB = leftArr.elements[curI];
       const rB = rightArr.elements[curI];
       if (Number.isInteger(lB) && Number.isInteger(rB) && rB > lB + 1) {
-        rectSpan = { l: lB + 1, r: Math.min(n - 1, rB - 1), h: heights[curI] };
+        const spanL = Math.max(0, lB + 1);
+        const spanR = Math.min(n - 1, rB - 1);
+        const validBars = heights.slice(spanL, spanR + 1).every((v) => v >= heights[curI]);
+        if (bestObj !== null || validBars) {
+          rectSpan = { l: spanL, r: spanR, h: heights[curI] };
+        }
       }
     } else if (hObj && wObj && curI !== null && wObj.val >= 1 && hObj.val > 0) {
       const rIdx = Math.min(n - 1, curI - 1);
