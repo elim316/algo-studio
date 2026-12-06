@@ -627,6 +627,7 @@ def execute_curated_python(
         "        return '<unprintable>'\n\n"
         "def _json_val(val, depth=0):\n"
         "    if depth > 3: return _safe_repr(val)\n"
+        "    if isinstance(val, float) and (val != val or abs(val) == float('inf')): return _safe_repr(val)\n"
         "    if val is None or isinstance(val, (bool, int, float)): return val\n"
         "    if isinstance(val, str): return val if len(val) <= 80 else val[:77] + '...'\n"
         "    if isinstance(val, (list, tuple, set)): return [_json_val(x, depth + 1) for x in list(val)[:14]]\n"

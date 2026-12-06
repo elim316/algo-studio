@@ -696,6 +696,8 @@ def _run_python(func_name: str, code: str, test_cases: list[dict[str, Any]]) -> 
         "def _json_val(val, depth=0):\n"
         "    if depth > 3:\n"
         "        return _safe_repr(val)\n"
+        "    if isinstance(val, float) and (val != val or abs(val) == float('inf')):\n"
+        "        return _safe_repr(val)\n"
         "    if val is None or isinstance(val, (bool, int, float)):\n"
         "        return val\n"
         "    if isinstance(val, str):\n"
