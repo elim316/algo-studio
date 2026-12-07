@@ -37,6 +37,12 @@ PROBLEMS_BY_ID: dict[str, dict[str, Any]] = {}
 LC_NUM_TO_CURATED_IDS: dict[int, list[str]] = {}
 
 
+try:
+    from adversarial_tests import EXTRA_CURATED_TESTS
+except Exception:
+    EXTRA_CURATED_TESTS: dict[str, list[dict[str, Any]]] = {}
+
+
 def reload_catalog() -> None:
     global _CATALOG_DATA, SHEETS, DAG_NODES, PROBLEMS_BY_ID, LC_NUM_TO_CURATED_IDS
     if not CATALOG_PATH.is_file():
@@ -51,6 +57,20 @@ def reload_catalog() -> None:
         lc_num = prob.get("lcNum")
         if lc_num is not None:
             LC_NUM_TO_CURATED_IDS.setdefault(int(lc_num), []).append(pid)
+        if not prob.get("isSql"):
+            base_tcs = [dict(tc, hidden=bool(tc.get("hidden", False))) for tc in (prob.get("testCases") or [])]
+            vis = [tc for tc in base_tcs if not tc.get("hidden")]
+            hid = [tc for tc in base_tcs if tc.get("hidden")]
+            seen = {json.dumps(tc.get("args", []), sort_keys=True, separators=(",", ":")) for tc in (vis + hid)}
+            for etc in EXTRA_CURATED_TESTS.get(pid, []):
+                ek = json.dumps(etc.get("args", []), sort_keys=True, separators=(",", ":"))
+                if ek in seen:
+                    continue
+                seen.add(ek)
+                hid.append(dict(etc, hidden=True))
+            prob["visibleTestCases"] = vis
+            prob["hiddenTestCases"] = hid
+            prob["testCases"] = vis + hid
 
 
 reload_catalog()
@@ -825,11 +845,38 @@ def execute_curated_python(
         "        if ok: passed += 1\n"
         "        ret_ln = trace_state['return_line'] or trace_state['last_line']\n"
         "        ret_src = USER_LINES[ret_ln - 1].strip() if (ret_ln and 1 <= ret_ln <= len(USER_LINES)) else ''\n"
-        "        if not ok and first_err_line is None and ret_ln:\n"
-        "            first_err_line = ret_ln; primary_frames = trace_state['frames']\n"
+        "        if not ok and not do_trace and CAPTURE_FRAMES and first_err_line is None:\n"
+        "            try:\n"
+        "                do_trace = True\n"
+        "                retry_args = copy.deepcopy(tc.get('args', []))\n"
+        "                trace_state['frames'].clear()\n"
+        "                sys.settrace(_tracer)\n"
+        "                try:\n"
+        "                    if custom_driver in ('system-design', 'bst-iterator', 'randomized-set'):\n"
+        "                        ops2, op_args2 = retry_args[0], retry_args[1]\n"
+        "                        cls2 = ns.get(ops2[0]) or ns.get(HARNESS.get('className', ''))\n"
+        "                        init2 = [build_tree(op_args2[0][0])] if custom_driver == 'bst-iterator' else list(op_args2[0])\n"
+        "                        inst2 = cls2(*init2)\n"
+        "                        for op2, a2 in zip(ops2[1:], op_args2[1:]):\n"
+        "                            getattr(inst2, op2)(*a2)\n"
+        "                    elif not custom_driver:\n"
+        "                        sol2 = ns['Solution']() if 'Solution' in ns else None\n"
+        "                        fn2 = getattr(sol2, method_name, None) if sol2 else ns.get(method_name)\n"
+        "                        if fn2:\n"
+        "                            conv2 = [build_list(v2) if (param_types[pi2] if pi2 < len(param_types) else 'any') == 'ListNode' else ([build_list(x2) for x2 in (v2 or [])] if (param_types[pi2] if pi2 < len(param_types) else 'any') == 'ListNode[]' else (build_tree(v2) if (param_types[pi2] if pi2 < len(param_types) else 'any') == 'TreeNode' else v2)) for pi2, v2 in enumerate(retry_args)]\n"
+        "                            fn2(*conv2)\n"
+        "                finally:\n"
+        "                    sys.settrace(None)\n"
+        "                ret_ln = trace_state['return_line'] or trace_state['last_line']\n"
+        "                ret_src = USER_LINES[ret_ln - 1].strip() if (ret_ln and 1 <= ret_ln <= len(USER_LINES)) else ''\n"
+        "            except Exception:\n"
+        "                sys.settrace(None)\n"
+        "        if not ok and first_err_line is None:\n"
+        "            first_err_line = ret_ln or 1; primary_frames = trace_state['frames']\n"
         "        elif idx == 0 and not primary_frames:\n"
         "            primary_frames = trace_state['frames']\n"
-        "        results.append({'index': idx + 1, 'label': tc.get('label', f'Case {idx + 1}'), 'input': tc.get('args', []), 'inputDisplay': tc.get('inputDisplay', ''), 'expected': exp, 'actual': actual, 'passed': ok, 'hidden': False, 'runtimeMs': dt_ms, 'stdout': buf.getvalue().strip(), 'suspectLine': ret_ln if not ok else None, 'suspectSource': ret_src if not ok else '', 'localsSnapshot': trace_state['locals'] if not ok else {}, 'frames': trace_state['frames']})\n"
+        "        is_hid = bool(tc.get('hidden', False))\n"
+        "        results.append({'index': idx + 1, 'label': tc.get('label', f'Case {idx + 1}'), 'input': tc.get('args', []), 'inputDisplay': tc.get('inputDisplay', ''), 'expected': exp, 'actual': actual, 'passed': ok, 'hidden': is_hid, 'category': tc.get('category', ''), 'edgeReason': tc.get('edgeReason', ''), 'runtimeMs': dt_ms, 'stdout': buf.getvalue().strip(), 'suspectLine': ret_ln if not ok else None, 'suspectSource': ret_src if not ok else '', 'localsSnapshot': trace_state['locals'] if not ok else {}, 'frames': trace_state['frames']})\n"
         "    except Exception as exc:\n"
         "        sys.settrace(None); sys.stdout = old_stdout\n"
         "        dt_ms = round(max(0.0, (time.perf_counter() - t0) - trace_state['overhead_s']) * 1000, 2)\n"
@@ -843,8 +890,13 @@ def execute_curated_python(
         "            trace_state['frames'][-1]['error'] = f'{type(exc).__name__} on Line {err_ln}: {exc}'\n"
         "        if first_err_line is None:\n"
         "            first_err_line = err_ln; primary_frames = trace_state['frames']\n"
-        "        results.append({'index': idx + 1, 'label': tc.get('label', f'Case {idx + 1}'), 'input': tc.get('args', []), 'inputDisplay': tc.get('inputDisplay', ''), 'expected': tc.get('expected'), 'actual': None, 'error': f'{type(exc).__name__} on Line {err_ln}: {exc}', 'errorLine': err_ln, 'suspectLine': err_ln, 'suspectSource': err_src, 'localsSnapshot': trace_state['locals'], 'stdout': buf.getvalue().strip(), 'passed': False, 'hidden': False, 'runtimeMs': dt_ms, 'frames': trace_state['frames']})\n"
-        "print('__ALGO_CURATED__' + json.dumps({'ok': True, 'passed': passed, 'total': len(CASES), 'visiblePassed': passed, 'visibleTotal': len(CASES), 'hiddenPassed': 0, 'hiddenTotal': 0, 'allPassed': passed == len(CASES) and len(CASES) > 0, 'highlightLine': first_err_line, 'executionFrames': primary_frames, 'results': results}))\n"
+        "        is_hid = bool(tc.get('hidden', False))\n"
+        "        results.append({'index': idx + 1, 'label': tc.get('label', f'Case {idx + 1}'), 'input': tc.get('args', []), 'inputDisplay': tc.get('inputDisplay', ''), 'expected': tc.get('expected'), 'actual': None, 'error': f'{type(exc).__name__} on Line {err_ln}: {exc}', 'errorLine': err_ln, 'suspectLine': err_ln, 'suspectSource': err_src, 'localsSnapshot': trace_state['locals'], 'stdout': buf.getvalue().strip(), 'passed': False, 'hidden': is_hid, 'category': tc.get('category', ''), 'edgeReason': tc.get('edgeReason', ''), 'runtimeMs': dt_ms, 'frames': trace_state['frames']})\n"
+        "vis_tot = sum(1 for r in results if not r.get('hidden'))\n"
+        "vis_ok = sum(1 for r in results if not r.get('hidden') and r.get('passed'))\n"
+        "hid_tot = sum(1 for r in results if r.get('hidden'))\n"
+        "hid_ok = sum(1 for r in results if r.get('hidden') and r.get('passed'))\n"
+        "print('__ALGO_CURATED__' + json.dumps({'ok': True, 'passed': passed, 'total': len(CASES), 'visiblePassed': vis_ok, 'visibleTotal': vis_tot, 'hiddenPassed': hid_ok, 'hiddenTotal': hid_tot, 'allPassed': passed == len(CASES) and len(CASES) > 0, 'highlightLine': first_err_line, 'executionFrames': primary_frames, 'results': results}))\n"
     )
 
     try:

@@ -6591,14 +6591,24 @@
     /* ============================================================================
        HIDDEN TEST CASES REVEAL & RENDERING
        ============================================================================ */
-    function isHiddenRevealedForDay(dayNum) {
-      return Boolean(state.progress?.revealedHiddenDays?.[String(dayNum)]);
+    function hiddenRevealKey(pOrDay) {
+      if (pOrDay && typeof pOrDay === 'object') {
+        return pOrDay.isCurated ? String(pOrDay.id || '') : String(pOrDay.day || '');
+      }
+      return String(pOrDay ?? '');
     }
 
-    function updateHiddenCasesButtonsUI(dayNum) {
-      const p = state.problems.find((x) => x.day === dayNum) || currentProblem();
+    function isHiddenRevealedForDay(dayOrProb) {
+      const key = hiddenRevealKey(dayOrProb);
+      return Boolean(key && state.progress?.revealedHiddenDays?.[key]);
+    }
+
+    function updateHiddenCasesButtonsUI(dayOrProb) {
+      const p = (dayOrProb && typeof dayOrProb === 'object')
+        ? dayOrProb
+        : (state.problems.find((x) => x.day === dayOrProb) || currentProblem());
       const hiddenCount = (p?.hiddenTestCases || []).length || (p?.testCases || []).filter((t) => t.hidden).length || 0;
-      const revealed = isHiddenRevealedForDay(dayNum);
+      const revealed = isHiddenRevealedForDay(p || dayOrProb);
       const titleEl = document.getElementById('hidden-cases-title');
       if (titleEl) {
         titleEl.textContent = `Hidden Edge Cases (${hiddenCount})`;
@@ -6617,7 +6627,7 @@
       const tcSel = document.getElementById('vis-testcase-select');
       if (!tcSel || !p) return;
       const prevVal = tcSel.value || '0';
-      const revealed = isHiddenRevealedForDay(p.day);
+      const revealed = isHiddenRevealedForDay(p);
       tcSel.innerHTML = '';
       (p.testCases || []).forEach((tc, idx) => {
         const opt = document.createElement('option');
@@ -6638,13 +6648,13 @@
     function renderHiddenCasesBox() {
       const p = currentProblem();
       if (!p) return;
-      updateHiddenCasesButtonsUI(p.day);
+      updateHiddenCasesButtonsUI(p);
       const listEl = document.getElementById('prob-hidden-cases-list');
       if (!listEl) return;
       listEl.innerHTML = '';
       const hiddenCases = p.hiddenTestCases || (p.testCases || []).filter((t) => t.hidden);
       const visibleCount = (p.visibleTestCases || []).length || ((p.testCases || []).length - hiddenCases.length);
-      const revealed = isHiddenRevealedForDay(p.day);
+      const revealed = isHiddenRevealedForDay(p);
 
       if (!hiddenCases.length) {
         listEl.innerHTML = `<div class="muted">All edge cases are included in the visible examples above.</div>`;
@@ -6854,23 +6864,27 @@
       }
     }
 
-    async function setHiddenRevealedForDay(dayNum, revealed) {
+    async function setHiddenRevealedForDay(dayOrProb, revealed) {
+      const rKey = hiddenRevealKey(dayOrProb);
+      if (!rKey) return;
       if (!state.progress.revealedHiddenDays) state.progress.revealedHiddenDays = {};
-      state.progress.revealedHiddenDays[String(dayNum)] = Boolean(revealed);
+      state.progress.revealedHiddenDays[rKey] = Boolean(revealed);
       const p = currentProblem();
       renderHiddenCasesBox();
       populateVisTestCaseSelect(p);
       if (state.lastRunResult) {
         renderTestResults(state.lastRunResult, false);
       }
-      await apiPost('/api/progress', { day: dayNum, revealHiddenDay: Boolean(revealed) });
+      const payload = { revealHiddenKey: rKey, revealHiddenDay: Boolean(revealed) };
+      if (/^\d+$/.test(rKey)) payload.day = Number(rKey);
+      await apiPost('/api/progress', payload);
     }
 
     function toggleHiddenCasesForActiveDay() {
       const p = currentProblem();
       if (!p) return;
-      const nextVal = !isHiddenRevealedForDay(p.day);
-      setHiddenRevealedForDay(p.day, nextVal);
+      const nextVal = !isHiddenRevealedForDay(p);
+      setHiddenRevealedForDay(p, nextVal);
     }
 
     /* ============================================================================
@@ -7445,7 +7459,7 @@
         if (hiddenCasesSection) hiddenCasesSection.style.display = 'none';
         if (consoleRevealBtn) consoleRevealBtn.style.display = 'none';
       } else {
-        const hasHiddenCases = !p.isCurated && Array.isArray(p.hiddenTestCases) && p.hiddenTestCases.length > 0;
+        const hasHiddenCases = Array.isArray(p.hiddenTestCases) && p.hiddenTestCases.length > 0;
         const isSpecialDriver = Boolean(p.harness && p.harness.customDriver);
         if (sqlSchemaBox) sqlSchemaBox.style.display = 'none';
         if (liveVisCard) liveVisCard.style.display = '';
@@ -9438,7 +9452,7 @@
         if (submitBtn) submitBtn.classList.remove('ready');
         const firstFail = (res.results || []).find((r) => !r.passed);
         const failLn = res.errorLine || res.highlightLine || firstFail?.errorLine || firstFail?.suspectLine || null;
-        const hiddenRevealed = p?.isCurated ? false : isHiddenRevealedForDay(p.day);
+        const hiddenRevealed = isHiddenRevealedForDay(p);
         const failReason = res.syntaxErrorPartialRun
           ? `Line ${failLn}: ${res.error || 'SyntaxError'} (Executed ${state.userFrames.length} steps up to Line ${failLn})`
           : firstFail
@@ -9454,7 +9468,7 @@
           : `${res.passed} / ${res.total} test cases passed ${breakdownStr}` + (failLn ? ` (Stopped at Line ${failLn}).` : '.');
       }
 
-      const hiddenRevealed = p?.isCurated ? false : isHiddenRevealedForDay(p.day);
+      const hiddenRevealed = isHiddenRevealedForDay(p);
 
       for (const tc of res.results || []) {
         const tcIndex = Number.isFinite(Number(tc.index)) ? Math.trunc(Number(tc.index)) : 0;
@@ -9561,7 +9575,7 @@
       container.querySelectorAll('[data-reveal-hidden-inline]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const pCur = currentProblem();
-          if (pCur) setHiddenRevealedForDay(pCur.day, true);
+          if (pCur) setHiddenRevealedForDay(pCur, true);
         });
       });
     }

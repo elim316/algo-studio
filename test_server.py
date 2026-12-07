@@ -2295,6 +2295,18 @@ console.log('UNDO_REDO_ENGINE_OK');
             "detectAndRenderLive1DVisual",
         ]:
             self.assertIn(sym, v3_js)
+        # 10. Adversarial hidden test suite expansion (Day 12 + curated lists)
+        import curriculum_data as _cd
+        import curated_lists as _cl
+        d12 = _cd.PROBLEMS_BY_DAY[12]
+        self.assertGreaterEqual(len(d12["testCases"]), 20)
+        lc3 = _cl.PROBLEMS_BY_ID["lc-3"]
+        self.assertGreaterEqual(len(lc3["testCases"]), 15)
+        self.assertGreaterEqual(len(lc3.get("hiddenTestCases", [])), 12)
+        bug_lower = "def lengthOfLongestSubstring(s):\n    s = s.lower()\n    seen, l, best = {}, 0, 0\n    for r, c in enumerate(s):\n        if c in seen: l = max(l, seen[c] + 1)\n        seen[c] = r\n        best = max(best, r - l + 1)\n    return best\n"
+        r_bug = server.execute_user_code(12, "python", bug_lower)
+        self.assertTrue(r_bug["ok"])
+        self.assertFalse(r_bug["allPassed"])
 
 
 if __name__ == "__main__":

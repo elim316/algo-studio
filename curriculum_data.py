@@ -310,6 +310,11 @@ PHASES: list[dict[str, Any]] = [
 from problems_part1 import BLUEPRINTS_PART1, DETAILED_PART1
 from problems_part2 import DETAILED_PART2, MASTER_120_SCHEDULE
 
+try:
+    from adversarial_tests import EXTRA_DAILY_TESTS
+except Exception:
+    EXTRA_DAILY_TESTS: dict[int, list[dict[str, Any]]] = {}
+
 PHASE_MAP: dict[int, dict[str, Any]] = {p["phase"]: p for p in PHASES}
 
 # Phase-specific mental model defaults and runnable problem templates for schedule items
@@ -1753,6 +1758,26 @@ def _build_full_problem(sched: dict[str, Any]) -> dict[str, Any]:
     return _attach_hidden_test_cases(p)
 
 
-PROBLEMS: list[dict[str, Any]] = [_build_full_problem(s) for s in MASTER_120_SCHEDULE]
+def _merge_adversarial_daily(prob: dict[str, Any]) -> dict[str, Any]:
+    day = prob.get("day")
+    extras = EXTRA_DAILY_TESTS.get(day, []) if isinstance(day, int) else []
+    if not extras:
+        return prob
+    vis = list(prob.get("visibleTestCases") or [tc for tc in (prob.get("testCases") or []) if not tc.get("hidden")])
+    hid = list(prob.get("hiddenTestCases") or [tc for tc in (prob.get("testCases") or []) if tc.get("hidden")])
+    seen = {json.dumps(tc.get("args", []), sort_keys=True, separators=(",", ":")) for tc in (vis + hid)}
+    for tc in extras:
+        key = json.dumps(tc.get("args", []), sort_keys=True, separators=(",", ":"))
+        if key in seen:
+            continue
+        seen.add(key)
+        hid.append(dict(tc, hidden=True))
+    prob["visibleTestCases"] = vis
+    prob["hiddenTestCases"] = hid
+    prob["testCases"] = vis + hid
+    return prob
+
+
+PROBLEMS: list[dict[str, Any]] = [_merge_adversarial_daily(_build_full_problem(s)) for s in MASTER_120_SCHEDULE]
 PROBLEMS_BY_DAY: dict[int, dict[str, Any]] = {p["day"]: p for p in PROBLEMS}
 ALL_TAGS: list[dict[str, Any]] = IMAGE_TAGS + EXPANDED_TAGS

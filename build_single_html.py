@@ -481,9 +481,11 @@ BROWSER_RUNTIME_JS = r'''
         }
       }
       if (body.resetLayout) prog.layoutSizes = {};
-      if ('revealHiddenDay' in body && 'day' in body) {
-        const dInt = Math.max(1, Math.min(totalDays, Math.trunc(Number(body.day || 1))));
-        prog.revealedHiddenDays[String(dInt)] = Boolean(body.revealHiddenDay);
+      if ('revealHiddenDay' in body && ('revealHiddenKey' in body || 'day' in body)) {
+        const rKey = (typeof body.revealHiddenKey === 'string' && body.revealHiddenKey.trim())
+          ? body.revealHiddenKey.trim().slice(0, 64)
+          : String(Math.max(1, Math.min(totalDays, Math.trunc(Number(body.day || 1)))));
+        prog.revealedHiddenDays[rKey] = Boolean(body.revealHiddenDay);
       }
       if (body.clearChat && 'problemId' in body) {
         prog.chatHistory[String(body.problemId || '').slice(0, 100)] = [];

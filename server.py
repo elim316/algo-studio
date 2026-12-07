@@ -4447,9 +4447,12 @@ class AlgoStudioHandler(BaseHTTPRequestHandler):
                             ls[lk] = max(0, min(5000, int(lv)))
                 if body.get("resetLayout"):
                     prog["layoutSizes"] = {}
-                if "revealHiddenDay" in body and "day" in body:
-                    d_int = _parse_day_field(body["day"])
-                    prog.setdefault("revealedHiddenDays", {})[str(d_int)] = bool(body["revealHiddenDay"])
+                if "revealHiddenDay" in body and ("revealHiddenKey" in body or "day" in body):
+                    if "revealHiddenKey" in body and isinstance(body["revealHiddenKey"], str) and body["revealHiddenKey"].strip():
+                        r_key = _safe_str(body["revealHiddenKey"], 64)
+                    else:
+                        r_key = str(_parse_day_field(body["day"]))
+                    prog.setdefault("revealedHiddenDays", {})[r_key] = bool(body["revealHiddenDay"])
                 if body.get("clearChat") and "problemId" in body:
                     pid = _safe_str(body["problemId"], 100)
                     prog.setdefault("chatHistory", {})[pid] = []
