@@ -5212,8 +5212,14 @@
       return html;
     }
 
-    /* Live Syntax Highlighter */
-    const SYNTAX_TOKEN_RE = /(#[^\n]*|\/\/[^\n]*|--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:def|class|return|if|elif|else|for|while|in|not|and|or|True|False|None|import|from|as|pass|break|continue|try|except|finally|with|lambda|yield|nonlocal|global|func|package|var|const|let|type|struct|interface|range|go|defer|chan|map|select|case|default|switch|fallthrough|nil|true|false|function|new|typeof|instanceof|void|delete|async|await|of|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|ON|GROUP|BY|HAVING|ORDER|ASC|DESC|LIMIT|OFFSET|DISTINCT|UNION|ALL|AS|AND|OR|NOT|IN|IS|NULL|LIKE|BETWEEN|CASE|WHEN|THEN|ELSE|END|WITH|OVER|PARTITION|ROWS|PRECEDING|FOLLOWING|UNBOUNDED|CURRENT|ROW|EXISTS|CAST|USING)\b|\b(?:int|str|float|bool|list|dict|set|tuple|Any|Optional|number|string|boolean|Record|Array|Map|Set|byte|rune|int64|int32|uint|float64|error)\b|\b(?:enumerate|len|min|max|sum|sorted|abs|print|ord|chr|zip|all|any|reversed|heappush|heappop|heapify|bisect_left|bisect_right|defaultdict|Counter|deque|make|append|copy|cap|panic|Math|JSON|Object|console|sort|fmt|COUNT|SUM|AVG|MIN|MAX|ROUND|COALESCE|IFNULL|NULLIF|IF|LENGTH|CHAR_LENGTH|UPPER|LOWER|SUBSTR|SUBSTRING|LEFT|RIGHT|CONCAT|DATEDIFF|DATE_FORMAT|ROW_NUMBER|RANK|DENSE_RANK|LAG|LEAD|FIRST_VALUE|LAST_VALUE|GROUP_CONCAT)\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*(?=\s*\())/g;
+    /* Live Syntax Highlighter (language-aware comments so Python floor-division and Go/TS decrement operators never highlight as comments) */
+    const SYNTAX_BODY_RE_SRC = String.raw`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:def|class|return|if|elif|else|for|while|in|not|and|or|True|False|None|import|from|as|pass|break|continue|try|except|finally|with|lambda|yield|nonlocal|global|func|package|var|const|let|type|struct|interface|range|go|defer|chan|map|select|case|default|switch|fallthrough|nil|true|false|function|new|typeof|instanceof|void|delete|async|await|of|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|ON|GROUP|BY|HAVING|ORDER|ASC|DESC|LIMIT|OFFSET|DISTINCT|UNION|ALL|AS|AND|OR|NOT|IN|IS|NULL|LIKE|BETWEEN|CASE|WHEN|THEN|ELSE|END|WITH|OVER|PARTITION|ROWS|PRECEDING|FOLLOWING|UNBOUNDED|CURRENT|ROW|EXISTS|CAST|USING)\b|\b(?:int|str|float|bool|list|dict|set|tuple|Any|Optional|number|string|boolean|Record|Array|Map|Set|byte|rune|int64|int32|uint|float64|error)\b|\b(?:enumerate|len|min|max|sum|sorted|abs|print|ord|chr|zip|all|any|reversed|heappush|heappop|heapify|bisect_left|bisect_right|defaultdict|Counter|deque|make|append|copy|cap|panic|Math|JSON|Object|console|sort|fmt|COUNT|SUM|AVG|MIN|MAX|ROUND|COALESCE|IFNULL|NULLIF|IF|LENGTH|CHAR_LENGTH|UPPER|LOWER|SUBSTR|SUBSTRING|LEFT|RIGHT|CONCAT|DATEDIFF|DATE_FORMAT|ROW_NUMBER|RANK|DENSE_RANK|LAG|LEAD|FIRST_VALUE|LAST_VALUE|GROUP_CONCAT)\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*(?=\s*\()`;
+    const SYNTAX_TOKEN_RE_BY_LANG = {
+      python: new RegExp('(?:#[^\\n]*|' + SYNTAX_BODY_RE_SRC + ')', 'g'),
+      sql: new RegExp('(?:--[^\\n]*|' + SYNTAX_BODY_RE_SRC + ')', 'g'),
+      go: new RegExp('(?:\\/\\/[^\\n]*|' + SYNTAX_BODY_RE_SRC + ')', 'g'),
+      typescript: new RegExp('(?:\\/\\/[^\\n]*|' + SYNTAX_BODY_RE_SRC + ')', 'g'),
+    };
 
     const KW_SET = new Set([
       'def','class','return','if','elif','else','for','while','in','not','and','or','True','False','None',
@@ -5237,18 +5243,21 @@
       'ROW_NUMBER','RANK','DENSE_RANK','LAG','LEAD','FIRST_VALUE','LAST_VALUE','GROUP_CONCAT'
     ]);
 
-    function highlightCodeHtml(code) {
+    function highlightCodeHtml(code, lang) {
+      const effectiveLang = String(lang || (typeof state !== 'undefined' && state.activeLang) || 'python').toLowerCase();
+      const tokenRe = SYNTAX_TOKEN_RE_BY_LANG[effectiveLang] || SYNTAX_TOKEN_RE_BY_LANG.python;
+      const commentPrefix = effectiveLang === 'sql' ? '--' : (effectiveLang === 'go' || effectiveLang === 'typescript' ? '//' : '#');
       let result = '';
       let lastIdx = 0;
-      SYNTAX_TOKEN_RE.lastIndex = 0;
+      tokenRe.lastIndex = 0;
       let match;
-      while ((match = SYNTAX_TOKEN_RE.exec(code)) !== null) {
+      while ((match = tokenRe.exec(code)) !== null) {
         if (match.index > lastIdx) {
           result += escapeHtml(code.slice(lastIdx, match.index));
         }
         const tok = match[0];
         let cls = 'tok-fn';
-        if (tok.startsWith('#') || tok.startsWith('//') || tok.startsWith('--')) {
+        if (tok.startsWith(commentPrefix)) {
           cls = 'tok-comment';
         } else if (tok.startsWith('"') || tok.startsWith("'")) {
           cls = 'tok-str';
@@ -5262,7 +5271,7 @@
           cls = 'tok-builtin';
         }
         result += `<span class="${cls}">${escapeHtml(tok)}</span>`;
-        lastIdx = SYNTAX_TOKEN_RE.lastIndex;
+        lastIdx = tokenRe.lastIndex;
       }
       if (lastIdx < code.length) {
         result += escapeHtml(code.slice(lastIdx));

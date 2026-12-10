@@ -2307,6 +2307,35 @@ console.log('UNDO_REDO_ENGINE_OK');
         r_bug = server.execute_user_code(12, "python", bug_lower)
         self.assertTrue(r_bug["ok"])
         self.assertFalse(r_bug["allPassed"])
+        # 11. Language-aware syntax highlighting: Python // floor division and Go/TS -- decrement are never comments
+        self.assertIn("SYNTAX_TOKEN_RE_BY_LANG", html)
+        import re as _re
+        import subprocess as _sub
+        m_hi = _re.search(
+            r"(const SYNTAX_BODY_RE_SRC = .*?function highlightCodeHtml\(code, lang\) \{.*?\n    \})",
+            html,
+            _re.S,
+        )
+        self.assertIsNotNone(m_hi, "Could not locate highlightCodeHtml block")
+        js_probe = (
+            "function escapeHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}\n"
+            "const state = { activeLang: 'python' };\n"
+            + m_hi.group(1)
+            + "\nconst pyOut = highlightCodeHtml('box_key = (r // 3, c // 3) # box', 'python');\n"
+            "if (pyOut.includes('tok-comment\">//')) throw new Error('Python // highlighted as comment: ' + pyOut);\n"
+            "if (!pyOut.includes('<span class=\"tok-num\">3</span>')) throw new Error('Missing num highlight: ' + pyOut);\n"
+            "if (!pyOut.includes('<span class=\"tok-comment\"># box</span>')) throw new Error('Missing # comment: ' + pyOut);\n"
+            "const tsOut = highlightCodeHtml('right--; // shrink', 'typescript');\n"
+            "if (tsOut.includes('tok-comment\">--')) throw new Error('TS -- highlighted as comment: ' + tsOut);\n"
+            "if (!tsOut.includes('<span class=\"tok-comment\">// shrink</span>')) throw new Error('Missing // comment: ' + tsOut);\n"
+            "const sqlOut = highlightCodeHtml('SELECT a // 2 -- calc', 'sql');\n"
+            "if (sqlOut.includes('tok-comment\">//')) throw new Error('SQL // highlighted as comment: ' + sqlOut);\n"
+            "if (!sqlOut.includes('<span class=\"tok-comment\">-- calc</span>')) throw new Error('Missing -- comment: ' + sqlOut);\n"
+            "console.log('HIGHLIGHT_OK');\n"
+        )
+        proc = _sub.run([server.NODE_BIN, "-e", js_probe], capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, f"Highlighter probe failed: {proc.stderr}")
+        self.assertIn("HIGHLIGHT_OK", proc.stdout)
 
 
 if __name__ == "__main__":
